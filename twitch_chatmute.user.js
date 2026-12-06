@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.5
+// @version      1.6
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -1935,6 +1935,10 @@
   function isReplyButtonShown() { return isFeatureEnabled(REPLY_BTN_SHOW_KEY, false); }
   function setReplyButtonShown(v) { setFeatureEnabled(REPLY_BTN_SHOW_KEY, v); }
 
+  const PREDICTION_NOTIFY_KEY = 'tm_prediction_notify_v1'; // 予想の開始通知のON/OFF（デフォルトON）
+  function isPredictionNotifyEnabled() { return isFeatureEnabled(PREDICTION_NOTIFY_KEY, true); }
+  function setPredictionNotifyEnabled(v) { setFeatureEnabled(PREDICTION_NOTIFY_KEY, v); }
+
   // NGワード / 文字数 / 繰り返し のいずれかに引っかかるか（理由つき）
   //   繰り返し判定だけは plainText（スタンプを除いた生の文字）で判定する。
   //   スタンプだけのコメントは plainText が空になるため、連投されても消えない。
@@ -3436,6 +3440,109 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     safe(() => { if (leaderboardWatcher) { leaderboardWatcher.disconnect(); leaderboardWatcher = null; } });
     removeCommunityHighlightStyle();
     unmarkAllBlockedBanners();
+  }
+
+  /* ================================================================
+     予想（チャンネルポイントの賭け）の開始通知
+     - 予想カードがチャットに出たのを MutationObserver で検知し、
+       デスクトップ通知＋音＋トーストで知らせる（他のタブを見ていても気付ける）
+     - 通知はブラウザの Notification 権限が必要。設定でONにしたときに
+       許可を求める（クリック直後なので許可ダイアログが出やすい）
+  ================================================================ */
+  const PREDICTION_SELECTORS =
+    '[data-test-selector*="prediction"],' +
+    '[data-a-target*="prediction"],' +
+    '[class*="prediction"]';
+  let _predictionWatcher = null;
+  let _lastPredictionKey = null;
+  let _lastPredictionAt = 0;
+  let _notifyAudioCtx = null;
+
+  function requestPredictionNotificationPermission() {
+    safe(() => {
+      if (typeof Notification === 'undefined') return;
+      if (Notification.permission === 'default') Notification.requestPermission();
+    });
+  }
+
+  function playNotifySound() {
+    safe(() => {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!_notifyAudioCtx) _notifyAudioCtx = new AC();
+      if (_notifyAudioCtx.state === 'suspended') _notifyAudioCtx.resume();
+      const now = _notifyAudioCtx.currentTime;
+      [[880, 0], [1318.5, 0.18]].forEach(([freq, offset]) => {
+        const osc = _notifyAudioCtx.createOscillator();
+        const gain = _notifyAudioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.25, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.16);
+        osc.connect(gain);
+        gain.connect(_notifyAudioCtx.destination);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.18);
+      });
+    });
+  }
+
+  function notifyPredictionStart(cardEl) {
+    if (!isPredictionNotifyEnabled()) return;
+    const text = safe(() => (cardEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100), '');
+    const key = text || 'prediction';
+    const now = Date.now();
+    if (key === _lastPredictionKey && now - _lastPredictionAt < 120000) return; // 同じ予想の再描画は無視
+    _lastPredictionKey = key;
+    _lastPredictionAt = now;
+    const title = '🔮 予想が始まりました';
+    showToast(title);
+    playNotifySound();
+    safe(() => {
+      if (typeof Notification === 'undefined') return;
+      if (Notification.permission === 'granted') {
+        const n = new Notification(title, {
+          body: text || 'チャンネルの予想が始まりました',
+          tag: 'tm-prediction',
+          icon: 'https://static.twitchcdn.net/assets/favicon-32-e29e246c157142c94346.png'
+        });
+        n.onclick = () => { safe(() => window.focus()); safe(() => n.close()); };
+      } else if (Notification.permission === 'default') {
+        const p = Notification.requestPermission();
+        if (p && p.then) p.then(granted => { if (granted === 'granted') notifyPredictionStart(cardEl); });
+      }
+    });
+  }
+
+  function isPredictionCard(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest && el.closest('[data-a-target="chat-line-message"]')) return false; // チャット本文中の「予想」という言葉は対象外
+    return safe(() => el.matches(PREDICTION_SELECTORS) || !!el.querySelector(PREDICTION_SELECTORS), false);
+  }
+
+  function checkPredictionAdded(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (isPredictionCard(node)) { notifyPredictionStart(node); return; }
+    safe(() => {
+      node.querySelectorAll(PREDICTION_SELECTORS).forEach(el => {
+        if (!el.closest('[data-a-target="chat-line-message"]')) notifyPredictionStart(el);
+      });
+    });
+  }
+
+  function setupPredictionWatcher() {
+    if (_predictionWatcher || !document.body) return;
+    _predictionWatcher = new MutationObserver(mutations => {
+      for (const m of mutations) {
+        for (const node of m.addedNodes) checkPredictionAdded(node);
+      }
+    });
+    _predictionWatcher.observe(document.body, { childList: true, subtree: true });
+    // 音声の再生準備：初回の操作で AudioContext を起こしておく
+    ['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => {
+      safe(() => { if (_notifyAudioCtx && _notifyAudioCtx.state === 'suspended') _notifyAudioCtx.resume(); });
+    }));
   }
 
   /* ================================================================
@@ -5752,6 +5859,9 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     frag.appendChild(buildSettingCheckRow('返信ボタンを表示',
       isReplyButtonShown, setReplyButtonShown,
       () => safe(() => applyReplyButtonStyle())));
+    frag.appendChild(buildSettingCheckRow('予想の開始を通知',
+      isPredictionNotifyEnabled, setPredictionNotifyEnabled,
+      (enabled) => { if (enabled) safe(() => requestPredictionNotificationPermission()); }));
 
     // 文字数制限スライダー（0＝OFF、10字刻み、上限300字）
     const block = document.createElement('div');
@@ -6458,6 +6568,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   }
   if (isCommunityHighlightHideEnabled()) enableCommunityHighlightHiding();
   applyReplyButtonStyle();
+  setupPredictionWatcher();
 
   // 初回ロード後の遅延スキャン（SPA / マウント遅延対策）
   setTimeout(removeLeaderboardBanner, 800);
