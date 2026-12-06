@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.6
+// @version      1.7
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -1778,7 +1778,7 @@
 
   /* ================================================================
      コンテンツフィルター（NGワード / 文字数制限 / 繰り返し検出）
-     - 設定はすべてミュートリストパネル内の「コメント設定」画面で変更する
+     - 設定はすべてミュートリストパネル内の「設定」画面で変更する
      - 判定は processChatLine / applyMuteStateToVodRow の共通フックから使う
   ================================================================ */
   // /〜/ 形式なら正規表現としてコンパイルする。壊れた正規表現は登録時に弾く前提だが、
@@ -1936,8 +1936,12 @@
   function setReplyButtonShown(v) { setFeatureEnabled(REPLY_BTN_SHOW_KEY, v); }
 
   const PREDICTION_NOTIFY_KEY = 'tm_prediction_notify_v1'; // 予想の開始通知のON/OFF（デフォルトON）
+  const UNFOLLOW_DISABLE_KEY = 'tm_unfollow_disable_v1';   // フォロー解除を無効にするON/OFF（デフォルトON＝今まで通り解除できない）
   function isPredictionNotifyEnabled() { return isFeatureEnabled(PREDICTION_NOTIFY_KEY, true); }
   function setPredictionNotifyEnabled(v) { setFeatureEnabled(PREDICTION_NOTIFY_KEY, v); }
+
+  function isUnfollowDisableEnabled() { return isFeatureEnabled(UNFOLLOW_DISABLE_KEY, true); }
+  function setUnfollowDisableEnabled(v) { setFeatureEnabled(UNFOLLOW_DISABLE_KEY, v); }
 
   // NGワード / 文字数 / 繰り返し のいずれかに引っかかるか（理由つき）
   //   繰り返し判定だけは plainText（スタンプを除いた生の文字）で判定する。
@@ -2071,7 +2075,7 @@
 
   /* ---------- キーボードショートカット（設定で変更可能） ----------
      デフォルト 単体キー P: ミュートリストパネル / N: 弾幕 / S: サブスク限定
-     単体キーでも Ctrl/Alt/Shift との組み合わせでも割り当てられる（コメント設定で変更）。
+     単体キーでも Ctrl/Alt/Shift との組み合わせでも割り当てられる（設定で変更）。
      チャット入力中など、文字を打てる場所にフォーカスがある時は効かせない。 */
   const SHORTCUTS_KEY = 'tm_shortcuts_v1';
   const DEFAULT_SHORTCUTS = {
@@ -3223,11 +3227,6 @@
   border: 0 !important;
 }
 
-button[data-a-target="unfollow-button"] {
-  pointer-events: none !important;
-  opacity: 0.4 !important;
-}
-
 `;
     document.head.appendChild(s);
   })();
@@ -3328,7 +3327,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   }
 
   /* ================================================================
-     返信ボタンの表示制御（コメント設定「返信ボタンを表示」）
+     返信ボタンの表示制御（設定「返信ボタンを表示」）
      - OFF（デフォルト）: 返信ボタンを非表示にする
        （ホバー時のミュートボタンがメッセージ右下にあり、返信ボタンと被るため）
      - ON: 表示する。ただしミュートボタンと被らないよう左へ32pxずらす
@@ -3418,6 +3417,23 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
         s.textContent = `${REPLY_BTN_SELECTORS} { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }`;
         clearReplyShifts();
       }
+    });
+  }
+
+  /* フォロー解除の無効化（設定「フォロー解除を無効にする」）
+     - ON（デフォルト）: フォロー解除ボタンを押せなくする（誤って解除するのを防ぐ）
+     - OFF: 普通にフォロー解除できる */
+  const UNFOLLOW_DISABLE_STYLE_ID = 'tm-unfollow-disable-style';
+  function applyUnfollowDisableStyle() {
+    safe(() => {
+      let s = document.getElementById(UNFOLLOW_DISABLE_STYLE_ID);
+      if (!isUnfollowDisableEnabled()) { if (s) s.remove(); return; }
+      if (!s) {
+        s = document.createElement('style');
+        s.id = UNFOLLOW_DISABLE_STYLE_ID;
+        document.head.appendChild(s);
+      }
+      s.textContent = 'button[data-a-target="unfollow-button"] { pointer-events: none !important; opacity: 0.4 !important; }';
     });
   }
 
@@ -4599,7 +4615,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   let isComposing      = false;
   let escHandlerRef    = null;
   let actionsMenuOpen  = false;
-  let panelView        = 'list'; // 'list'（ミュートリスト） | 'settings'（コメント設定） | 'ng'（NGワード）
+  let panelView        = 'list'; // 'list'（ミュートリスト） | 'settings'（設定） | 'ng'（NGワード）
   let ngFilterText     = '';     // 設定画面でのNGワード絞り込み文字列
 
   const SORT_LABELS = {
@@ -5348,7 +5364,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     const SVG_SLIDERS_C = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2.2" fill="currentColor" stroke="none"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2.2" fill="currentColor" stroke="none"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="7" cy="18" r="2.2" fill="currentColor" stroke="none"/></svg>`;
     const SVG_TV_C = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 7.4 5.2 2.7M12 7.4l6.8-4.7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4.6" cy="2.3" r="1.2" fill="currentColor"/><circle cx="19.4" cy="2.3" r="1.2" fill="currentColor"/><rect x="2.6" y="7.2" width="18.8" height="12" rx="2.2" fill="currentColor"/><path d="M7.2 21.4h2.9l-.8-2.2H8l-.8 2.2ZM13.9 21.4h2.9l-.8-2.2h-1.3l-.8 2.2Z" fill="currentColor"/></svg>`;
     const settingsCarousel = buildCarousel([
-      { view: 'settings', tip: 'コメント設定', svg: SVG_SLIDERS_C, onClick: () => switchPanelView('settings') },
+      { view: 'settings', tip: '設定', svg: SVG_SLIDERS_C, onClick: () => switchPanelView('settings') },
       { view: 'ng',       tip: 'NGワード',     svg: SVG_BAN_C,     onClick: () => switchPanelView('ng') },
       { view: 'danmaku',  tip: '弾幕設定',     svg: SVG_TV_C,      onClick: () => switchPanelView('danmaku') },
     ], (slot) => {
@@ -5602,7 +5618,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     return ngWords.filter(w => w.toLowerCase().includes(q));
   }
 
-  // 画面切替（リスト / コメント設定 / NGワード）。同じ画面をもう一度選ぶとリストに戻る。
+  // 画面切替（リスト / 設定 / NGワード）。同じ画面をもう一度選ぶとリストに戻る。
   //   検索欄は画面ごとに役割と内容を入れ替える（NG画面ではNGワード追加欄になる）。
   function syncSearchInputForView() {
     const input = _panelShellRefs.searchInput;
@@ -5838,6 +5854,12 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     if (!lw) return;
     const frag = document.createDocumentFragment();
 
+    const commentTitle = document.createElement('div');
+    commentTitle.className = 'tm-filter-stats-title';
+    commentTitle.style.padding = '10px 10px 2px';
+    commentTitle.textContent = 'コメント設定';
+    frag.appendChild(commentTitle);
+
     frag.appendChild(buildSettingCheckRow('コミュニティハイライト非表示',
       isCommunityHighlightHideEnabled, setCommunityHighlightHideEnabled,
       (enabled) => { enabled ? enableCommunityHighlightHiding() : disableCommunityHighlightHiding(); }));
@@ -5859,9 +5881,6 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     frag.appendChild(buildSettingCheckRow('返信ボタンを表示',
       isReplyButtonShown, setReplyButtonShown,
       () => safe(() => applyReplyButtonStyle())));
-    frag.appendChild(buildSettingCheckRow('予想の開始を通知',
-      isPredictionNotifyEnabled, setPredictionNotifyEnabled,
-      (enabled) => { if (enabled) safe(() => requestPredictionNotificationPermission()); }));
 
     // 文字数制限スライダー（0＝OFF、10字刻み、上限300字）
     const block = document.createElement('div');
@@ -5898,6 +5917,19 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     });
     block.appendChild(slider);
     frag.appendChild(block);
+
+    // 動作設定（コメントの見た目ではなく、ツールの動作に関するもの）
+    const actionTitle = document.createElement('div');
+    actionTitle.className = 'tm-filter-stats-title';
+    actionTitle.style.padding = '10px 10px 2px';
+    actionTitle.textContent = '動作設定';
+    frag.appendChild(actionTitle);
+    frag.appendChild(buildSettingCheckRow('予想の開始を通知',
+      isPredictionNotifyEnabled, setPredictionNotifyEnabled,
+      (enabled) => { if (enabled) safe(() => requestPredictionNotificationPermission()); }));
+    frag.appendChild(buildSettingCheckRow('フォロー解除を無効にする',
+      isUnfollowDisableEnabled, setUnfollowDisableEnabled,
+      () => safe(() => applyUnfollowDisableStyle())));
 
     // ショートカット設定（チップを押してから割り当てたいキーを押す）
     const scTitle = document.createElement('div');
@@ -6039,7 +6071,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   function _updatePanelTitleAndToggle() {
     const t = _panelShellRefs.title;
     if (t) t.textContent =
-      panelView === 'settings' ? 'コメント設定' :
+      panelView === 'settings' ? '設定' :
       panelView === 'danmaku' ? '弾幕設定' :
       panelView === 'ng' ? `NGワード 【 ${ngWords.length} 】` :
       `MUTE LIST 【 ${mutedUsers.size} 】`;
@@ -6568,6 +6600,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   }
   if (isCommunityHighlightHideEnabled()) enableCommunityHighlightHiding();
   applyReplyButtonStyle();
+  applyUnfollowDisableStyle();
   setupPredictionWatcher();
 
   // 初回ロード後の遅延スキャン（SPA / マウント遅延対策）
@@ -7640,7 +7673,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   }
 
   function isMuteToBlockFeatureEnabled() {
-    // v2.8: コメント設定の項目を廃止し、常時ONに変更
+    // v2.8: 設定の項目を廃止し、常時ONに変更
     return true;
   }
 
@@ -7657,7 +7690,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
 
   /* ================================================================
      機能ON/OFFの保存基盤
-     - 切替UIはミュートリストパネル内の「コメント設定」画面に一本化した
+     - 切替UIはミュートリストパネル内の「設定」画面に一本化した
        （旧Tampermonkeyメニューのトグルは v2.0 で撤去）
      - 各機能のデフォルト値は「これまでの既定動作」を壊さない値にしている
        （ミュートリストをブロックに追加＝自動書き込みを伴うため唯一デフォルトOFF）
