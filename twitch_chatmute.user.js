@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.13
+// @version      1.14
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2599,16 +2599,17 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
 #tm-pip-close { position: absolute; top: 8px; right: 8px; z-index: 40; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
 #tm-pip-close:hover { background: rgba(0,0,0,0.85); }
 #tm-pip-controls { position: absolute; left: 10px; bottom: 8px; z-index: 40; display: flex; align-items: center; gap: 2px; background: transparent; border: none; padding: 0; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
-#tm-pip-wrap:hover #tm-pip-controls, #tm-pip-wrap:hover #tm-pip-ratio { opacity: 1; pointer-events: auto; }
+#tm-pip-wrap:hover #tm-pip-controls, #tm-pip-wrap:hover #tm-pip-ratio, #tm-pip-wrap:hover #tm-pip-refresh { opacity: 1; pointer-events: auto; }
 #tm-pip-play, #tm-pip-mute { flex: 0 0 auto; width: 30px; height: 30px; border: none; border-radius: 6px; background: transparent; color: #fff; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
-#tm-pip-play:hover, #tm-pip-mute:hover, #tm-pip-ratio:hover { background: rgba(255,255,255,0.15); }
-#tm-pip-play svg, #tm-pip-mute svg, #tm-pip-ratio svg { width: 22px; height: 22px; }
+#tm-pip-play:hover, #tm-pip-mute:hover, #tm-pip-ratio:hover, #tm-pip-refresh:hover { background: rgba(255,255,255,0.15); }
+#tm-pip-play svg, #tm-pip-mute svg, #tm-pip-ratio svg, #tm-pip-refresh svg { width: 22px; height: 22px; }
 #tm-pip-volume-wrap { display: flex; align-items: center; }
 #tm-pip-volume { width: 0; opacity: 0; margin: 0; padding: 0; -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.6); outline: none; cursor: pointer; transition: width .15s ease, opacity .15s ease; }
 #tm-pip-volume-wrap:hover #tm-pip-volume { width: 90px; opacity: 1; margin-left: 4px; }
 #tm-pip-volume::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.5); }
 #tm-pip-volume::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.5); }
 #tm-pip-ratio { position: absolute; right: 10px; bottom: 8px; z-index: 40; width: 30px; height: 30px; border: none; border-radius: 6px; background: transparent; color: #fff; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; transition: opacity .15s ease; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
+#tm-pip-refresh { position: absolute; left: 10px; top: 8px; z-index: 40; width: 30px; height: 30px; border: none; border-radius: 6px; background: transparent; color: #fff; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; transition: opacity .15s ease; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
 `;
 
   const PIP_ICON_SVG = `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.8"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor"/></svg>`;
@@ -2619,6 +2620,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
   const PIP_PLAY_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5z" fill="currentColor"/></svg>`;
   const PIP_PAUSE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>`;
   const PIP_RATIO_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14z" fill="currentColor"/></svg>`;
+
+  const PIP_REFRESH_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z" fill="currentColor"/></svg>`;
 
   function findPageVideo() {
     return document.querySelector('.video-player__container video')
@@ -2812,7 +2815,32 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
       let h = _pipWindow.innerHeight;
       if (w / h > ar) w = Math.round(h * ar);
       else h = Math.round(w / ar);
-      _pipWindow.resizeTo(w + chromeW, h + chromeH);
+      const newW = w + chromeW, newH = h + chromeH;
+      // 右下（比率ボタンの位置）を基準にする。窓が上や左へ動かないようにする。
+      const oldX = _pipWindow.screenX, oldY = _pipWindow.screenY;
+      const oldW = _pipWindow.outerWidth, oldH = _pipWindow.outerHeight;
+      _pipWindow.resizeTo(newW, newH);
+      _pipWindow.moveTo(oldX + (oldW - newW), oldY + (oldH - newH));
+    });
+  }
+
+  // 映像を更新する（止まったまま再生されないときの手動復旧）。一番新しい映像を取り込んで再生し直す。
+  function _pipRefresh() {
+    safe(() => {
+      if (!_pipWindow) return;
+      const vids = document.querySelectorAll('.video-player__container video, [data-a-target="video-player"] video');
+      let latest = null;
+      for (const v of vids) {
+        if (v !== _pipVideo && !_pipRetiredVideos.has(v)) latest = v;
+      }
+      if (latest) _pipAdoptVideo(latest);
+      if (_pipVideo) {
+        _pipVideo.volume = _pipVolume;
+        _pipVideo.muted = _pipMuted;
+        const p = _pipVideo.play();
+        if (p && p.catch) p.catch(() => {});
+        syncPipVolume();
+      }
     });
   }
 
@@ -2881,7 +2909,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     const closeBtn = doc.createElement('button');
     closeBtn.id = 'tm-pip-close';
     closeBtn.textContent = '×';
-    closeBtn.addEventListener('click', () => pipWin.close());
+    closeBtn.addEventListener('click', (e) => { e.stopPropagation(); pipWin.close(); });
     wrap.appendChild(video); // 映像をPiP窓へ移動（再生は続く）
     wrap.appendChild(layer);
     wrap.appendChild(closeBtn);
@@ -2890,14 +2918,15 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     const playBtn = doc.createElement('button');
     playBtn.id = 'tm-pip-play';
     playBtn.innerHTML = video.paused ? PIP_PLAY_SVG : PIP_PAUSE_SVG;
-    playBtn.addEventListener('click', () => { safe(() => { _pipVideoClickToggle(); }); });
+    playBtn.addEventListener('click', (e) => { e.stopPropagation(); safe(() => { _pipVideoClickToggle(); }); });
     controls.appendChild(playBtn);
     const volWrap = doc.createElement('div');
     volWrap.id = 'tm-pip-volume-wrap';
     const muteBtn = doc.createElement('button');
     muteBtn.id = 'tm-pip-mute';
     muteBtn.innerHTML = PIP_SOUND_ON_SVG;
-    muteBtn.addEventListener('click', () => {
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       safe(() => {
         if (!_pipVideo) return;
         _pipMuted = !_pipMuted;
@@ -2923,6 +2952,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
         syncPipVolume();
       });
     });
+    slider.addEventListener('click', (e) => { e.stopPropagation(); });
     volWrap.appendChild(muteBtn);
     volWrap.appendChild(slider);
     controls.appendChild(volWrap);
@@ -2932,12 +2962,19 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     ratioBtn.id = 'tm-pip-ratio';
     ratioBtn.title = '画面の比率をTwitchに合わせる';
     ratioBtn.innerHTML = PIP_RATIO_SVG;
-    ratioBtn.addEventListener('click', () => { safe(() => { _pipFitRatio(); }); });
+    ratioBtn.addEventListener('click', (e) => { e.stopPropagation(); safe(() => { _pipFitRatio(); }); });
     wrap.appendChild(ratioBtn);
+    // 更新ボタン（左上）
+    const refreshBtn = doc.createElement('button');
+    refreshBtn.id = 'tm-pip-refresh';
+    refreshBtn.title = '映像を更新する';
+    refreshBtn.innerHTML = PIP_REFRESH_SVG;
+    refreshBtn.addEventListener('click', (e) => { e.stopPropagation(); safe(() => { _pipRefresh(); }); });
+    wrap.appendChild(refreshBtn);
     // 画面クリックで再生／一時停止（ボタン類のクリックは除く。窓自体に付けるので差し替えでも切れない）
     wrap.addEventListener('click', (e) => {
       safe(() => {
-        if (e.target.closest('#tm-pip-controls, #tm-pip-ratio, #tm-pip-close')) return;
+        if (e.target.closest('button, input, #tm-pip-controls, #tm-pip-ratio, #tm-pip-close, #tm-pip-refresh')) return;
         _pipVideoClickToggle();
       });
     });
