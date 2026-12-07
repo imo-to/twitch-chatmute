@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.12
+// @version      1.13
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2598,20 +2598,27 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
 #tm-pip-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 30; }
 #tm-pip-close { position: absolute; top: 8px; right: 8px; z-index: 40; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
 #tm-pip-close:hover { background: rgba(0,0,0,0.85); }
-#tm-pip-controls { position: absolute; left: 8px; bottom: 8px; z-index: 40; width: 33%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: rgba(0,0,0,0.66); border: 1px solid rgba(255,255,255,0.07); border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
-#tm-pip-wrap:hover #tm-pip-controls { opacity: 1; pointer-events: auto; }
-#tm-pip-mute { flex: 0 0 auto; width: 24px; height: 24px; border: none; border-radius: 4px; background: transparent; color: #f5f5f5; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
-#tm-pip-mute:hover { background: rgba(255,255,255,0.12); }
-#tm-pip-mute svg { width: 20px; height: 20px; }
-#tm-pip-volume { flex: 1 1 auto; min-width: 0; -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.25); outline: none; cursor: pointer; }
-#tm-pip-volume::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; }
-#tm-pip-volume::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; }
+#tm-pip-controls { position: absolute; left: 10px; bottom: 8px; z-index: 40; display: flex; align-items: center; gap: 2px; background: transparent; border: none; padding: 0; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
+#tm-pip-wrap:hover #tm-pip-controls, #tm-pip-wrap:hover #tm-pip-ratio { opacity: 1; pointer-events: auto; }
+#tm-pip-play, #tm-pip-mute { flex: 0 0 auto; width: 30px; height: 30px; border: none; border-radius: 6px; background: transparent; color: #fff; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
+#tm-pip-play:hover, #tm-pip-mute:hover, #tm-pip-ratio:hover { background: rgba(255,255,255,0.15); }
+#tm-pip-play svg, #tm-pip-mute svg, #tm-pip-ratio svg { width: 22px; height: 22px; }
+#tm-pip-volume-wrap { display: flex; align-items: center; }
+#tm-pip-volume { width: 0; opacity: 0; margin: 0; padding: 0; -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.6); outline: none; cursor: pointer; transition: width .15s ease, opacity .15s ease; }
+#tm-pip-volume-wrap:hover #tm-pip-volume { width: 90px; opacity: 1; margin-left: 4px; }
+#tm-pip-volume::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.5); }
+#tm-pip-volume::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,0.5); }
+#tm-pip-ratio { position: absolute; right: 10px; bottom: 8px; z-index: 40; width: 30px; height: 30px; border: none; border-radius: 6px; background: transparent; color: #fff; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; transition: opacity .15s ease; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
 `;
 
   const PIP_ICON_SVG = `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.8"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor"/></svg>`;
 
   const PIP_SOUND_ON_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" fill="currentColor"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18 6.5a8 8 0 0 1 0 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
   const PIP_SOUND_OFF_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+
+  const PIP_PLAY_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5z" fill="currentColor"/></svg>`;
+  const PIP_PAUSE_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor"/></svg>`;
+  const PIP_RATIO_SVG = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M19 12h-2v3h-3v2h5v-5zM7 9h3V7H5v5h2V9zm14-6H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H3V5h18v14z" fill="currentColor"/></svg>`;
 
   function findPageVideo() {
     return document.querySelector('.video-player__container video')
@@ -2672,62 +2679,149 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
   function _pipVideoClickToggle() {
     safe(() => {
       if (!_pipVideo) return;
-      if (_pipVideo.paused) _pipVideo.play();
+      if (_pipVideo.paused) { const p = _pipVideo.play(); if (p && p.catch) p.catch(() => {}); }
       else _pipVideo.pause();
     });
   }
 
-  // PiP窓の音量表示を映像の実際の音量に合わせる（スライダー操作・ミュート・外部からの変更すべて）
-  // _pipLastVolume はミュート前の音量。解除時にここへ戻す。
-  // 外部からの音量変更も覚えるが、解除直後の再確認は解除時点の値を閉じ込めて使う。
+  // PiPの音量はここが正解。Twitch側が音量を戻しても（差し替え・再適用）、ここへ戻す。
   let _pipVolumeSlider = null;
   let _pipMuteBtn = null;
-  let _pipLastVolume = 0.5;
+  let _pipPlayBtn = null;
+  let _pipVolume = 0.5;
+  let _pipMuted = false;
   function syncPipVolume() {
     safe(() => {
       if (!_pipVideo) return;
-      if (!_pipVideo.muted && _pipVideo.volume > 0) _pipLastVolume = _pipVideo.volume;
       if (_pipVolumeSlider) {
         _pipVolumeSlider.value = String(Math.round((_pipVideo.muted ? 0 : _pipVideo.volume) * 100));
       }
       if (_pipMuteBtn) {
         _pipMuteBtn.innerHTML = (_pipVideo.muted || _pipVideo.volume === 0) ? PIP_SOUND_OFF_SVG : PIP_SOUND_ON_SVG;
       }
+      if (_pipPlayBtn) {
+        _pipPlayBtn.innerHTML = _pipVideo.paused ? PIP_PLAY_SVG : PIP_PAUSE_SVG;
+      }
     });
   }
-  function _pipVolumeChange() { syncPipVolume(); }
+  function _pipVolumeChange(e) {
+    safe(() => {
+      const v = (e && e.target) || _pipVideo;
+      if (!v || v !== _pipVideo) return;
+      // Twitch側が音量を戻してしまっても、PiPで決めた音量へ戻す
+      if (Math.abs(v.volume - _pipVolume) > 0.01 || v.muted !== _pipMuted) {
+        v.volume = _pipVolume;
+        v.muted = _pipMuted;
+      }
+      syncPipVolume();
+    });
+  }
+  function _pipPlayStateChange() { syncPipVolume(); }
 
   // 映像が差し替えられていないか監視し、差し替えられていたら新しい映像をPiP窓へ入れ直す
-  function watchPipVideo() {
-    if (!_pipWindow || !_pipVideo) return;
-    const current = findPageVideo();
-    if (!current || current === _pipVideo) return;
-    if (current.paused || current.readyState < 2) return;
+  let _pipVideoObserver = null;
+  const _pipRetiredVideos = new WeakSet(); // PiPから返した映像はもう取り込まない（行ったり来たり防止）
+  function _bindPipVideo(v) {
+    if (!v || v._tmPipBound) return;
+    v._tmPipBound = true;
+    v.addEventListener('volumechange', _pipVolumeChange);
+    v.addEventListener('play', _pipPlayStateChange);
+    v.addEventListener('pause', _pipPlayStateChange);
+  }
+  function _unbindPipVideo(v) {
+    if (!v) return;
+    v.removeEventListener('volumechange', _pipVolumeChange);
+    v.removeEventListener('play', _pipPlayStateChange);
+    v.removeEventListener('pause', _pipPlayStateChange);
+    v._tmPipBound = false;
+  }
+  function _pipShouldAdopt(current) {
+    if (!current || current === _pipVideo || _pipRetiredVideos.has(current)) return false;
+    if (current.readyState < 2) return false;
+    // 一時停止中の差し替えは、ユーザーが止めている間だけ取り込む（再生中のものが止まっているのはまだ始まってない）
+    if (current.paused && !_pipVideo.paused) return false;
+    return true;
+  }
+  function _pipAdoptVideo(v) {
     safe(() => {
+      if (!v || !_pipWindow) return;
+      // 新しい映像にもPiPの音量をすぐ適用する（差し替え直後の爆音を防ぐ）
+      v.volume = _pipVolume;
+      v.muted = _pipMuted;
+      _bindPipVideo(v);
       const wrap = _pipWindow.document.getElementById('tm-pip-wrap');
       if (!wrap) return;
-      _pipVideo.removeEventListener('click', _pipVideoClickToggle);
-      _pipVideo.removeEventListener('volumechange', _pipVolumeChange);
-      safe(() => _pipVideo.pause());
-      if (_pipVideoOrig && _pipVideoOrig.parent) {
-        _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
+      if (_pipVideo && _pipVideo !== v) {
+        _unbindPipVideo(_pipVideo);
+        _pipRetiredVideos.add(_pipVideo);
+        safe(() => _pipVideo.pause());
+        if (_pipVideoOrig && _pipVideoOrig.parent) {
+          _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
+        }
       }
-      _pipVideo = current;
-      _pipVideoOrig = { parent: current.parentElement, next: current.nextSibling };
-      current.addEventListener('click', _pipVideoClickToggle);
-      current.addEventListener('volumechange', _pipVolumeChange);
-      wrap.insertBefore(current, wrap.firstChild);
+      _pipVideo = v;
+      _pipVideoOrig = { parent: v.parentElement, next: v.nextSibling };
+      wrap.insertBefore(v, wrap.firstChild);
       syncPipVolume();
+    });
+  }
+  function _pipFindCandidate() {
+    // 返した古い映像がコンテナに残っていても、新しい映像を探す
+    const vids = document.querySelectorAll('.video-player__container video, [data-a-target="video-player"] video');
+    for (const v of vids) {
+      if (_pipShouldAdopt(v)) return v;
+    }
+    const fallback = findPageVideo();
+    return _pipShouldAdopt(fallback) ? fallback : null;
+  }
+  function watchPipVideo() {
+    if (!_pipWindow || !_pipVideo) return;
+    const current = _pipFindCandidate();
+    if (!current) return;
+    _pipAdoptVideo(current);
+  }
+  function _startPipVideoWatch() {
+    _stopPipVideoWatch();
+    // 差し替えをすぐ検知する（1秒ポーリングだけだと爆音の隙ができる）
+    const container = document.querySelector('.video-player__container') || document.body;
+    _pipVideoObserver = new MutationObserver(() => {
+      safe(() => {
+        if (!_pipWindow || !_pipVideo) return;
+        const current = _pipFindCandidate();
+        if (!current) return;
+        _pipAdoptVideo(current);
+      });
+    });
+    _pipVideoObserver.observe(container, { childList: true, subtree: true });
+    _pipWatchTimer = setInterval(watchPipVideo, 1000);
+  }
+  function _stopPipVideoWatch() {
+    safe(() => { if (_pipVideoObserver) { _pipVideoObserver.disconnect(); _pipVideoObserver = null; } });
+    safe(() => { if (_pipWatchTimer) { clearInterval(_pipWatchTimer); _pipWatchTimer = null; } });
+  }
+
+  // PiP窓のサイズを配信の比率に合わせる（伸びたほう＝黒帯が出てるほうを縮める）
+  function _pipFitRatio() {
+    safe(() => {
+      if (!_pipVideo || !_pipWindow) return;
+      const ar = (_pipVideo.videoWidth > 0 && _pipVideo.videoHeight > 0)
+        ? _pipVideo.videoWidth / _pipVideo.videoHeight : 16 / 9;
+      const chromeW = Math.max(0, _pipWindow.outerWidth - _pipWindow.innerWidth);
+      const chromeH = Math.max(0, _pipWindow.outerHeight - _pipWindow.innerHeight);
+      let w = _pipWindow.innerWidth;
+      let h = _pipWindow.innerHeight;
+      if (w / h > ar) w = Math.round(h * ar);
+      else h = Math.round(w / ar);
+      _pipWindow.resizeTo(w + chromeW, h + chromeH);
     });
   }
 
   function closeDocPip() {
     if (!_pipWindow && !_pipVideo) return;
-    safe(() => { if (_pipWatchTimer) { clearInterval(_pipWatchTimer); _pipWatchTimer = null; } });
+    _stopPipVideoWatch();
     safe(() => {
       if (_pipVideo) {
-        _pipVideo.removeEventListener('click', _pipVideoClickToggle);
-        _pipVideo.removeEventListener('volumechange', _pipVolumeChange);
+        _unbindPipVideo(_pipVideo);
         if (_pipVideoOrig && _pipVideoOrig.parent) {
           _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
         }
@@ -2738,6 +2832,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     _pipVideoOrig = null;
     _pipVolumeSlider = null;
     _pipMuteBtn = null;
+    _pipPlayBtn = null;
     _pipLayer = null;
     _pipLaneUsedAt = [];
     _pipActiveCount = 0;
@@ -2766,6 +2861,11 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     }
     // 弾幕がOFFのままだとPiPに何も流れないので、開くときにONにする
     if (!isDanmakuEnabled()) setDanmakuEnabled(true);
+    // PiPの音量の正解を決める（開いた瞬間の大音量を防ぐため半分まで）。窓へ移す前に適用する。
+    _pipVolume = video.volume > 0 ? Math.min(video.volume, 0.5) : 0.5;
+    _pipMuted = video.muted;
+    video.volume = _pipVolume;
+    video.muted = _pipMuted;
     _pipWindow = pipWin;
     _pipVideo = video;
     _pipVideoOrig = { parent: video.parentElement, next: video.nextSibling };
@@ -2785,35 +2885,24 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     wrap.appendChild(video); // 映像をPiP窓へ移動（再生は続く）
     wrap.appendChild(layer);
     wrap.appendChild(closeBtn);
-    // 初期音量はバーの半分までに抑える（開いた瞬間の大音量を防ぐ）
-    if (video.volume > 0.5) video.volume = 0.5;
-    _pipLastVolume = video.volume > 0 ? video.volume : 0.5;
     const controls = doc.createElement('div');
     controls.id = 'tm-pip-controls';
+    const playBtn = doc.createElement('button');
+    playBtn.id = 'tm-pip-play';
+    playBtn.innerHTML = video.paused ? PIP_PLAY_SVG : PIP_PAUSE_SVG;
+    playBtn.addEventListener('click', () => { safe(() => { _pipVideoClickToggle(); }); });
+    controls.appendChild(playBtn);
+    const volWrap = doc.createElement('div');
+    volWrap.id = 'tm-pip-volume-wrap';
     const muteBtn = doc.createElement('button');
     muteBtn.id = 'tm-pip-mute';
     muteBtn.innerHTML = PIP_SOUND_ON_SVG;
     muteBtn.addEventListener('click', () => {
       safe(() => {
         if (!_pipVideo) return;
-        if (_pipVideo.muted) {
-          const restoreTo = _pipLastVolume > 0 ? _pipLastVolume : 0.5;
-          _pipVideo.muted = false;
-          _pipVideo.volume = restoreTo;
-          // Twitch側が音量を戻してしまう場合に備え、少し後で2回確認して戻す
-          [150, 500].forEach(delay => {
-            setTimeout(() => {
-              safe(() => {
-                if (_pipVideo && !_pipVideo.muted && Math.abs(_pipVideo.volume - restoreTo) > 0.01) {
-                  _pipVideo.volume = restoreTo;
-                }
-              });
-            }, delay);
-          });
-        } else {
-          if (_pipVideo.volume > 0) _pipLastVolume = _pipVideo.volume;
-          _pipVideo.muted = true;
-        }
+        _pipMuted = !_pipMuted;
+        _pipVideo.muted = _pipMuted;
+        if (!_pipMuted) _pipVideo.volume = _pipVolume;
         syncPipVolume();
       });
     });
@@ -2828,25 +2917,41 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
       safe(() => {
         if (!_pipVideo) return;
         const v = parseInt(slider.value, 10) / 100;
+        _pipVolume = v;
         _pipVideo.volume = v;
-        if (v > 0) { _pipLastVolume = v; _pipVideo.muted = false; }
+        if (v > 0) { _pipMuted = false; _pipVideo.muted = false; }
         syncPipVolume();
       });
     });
-    controls.appendChild(muteBtn);
-    controls.appendChild(slider);
+    volWrap.appendChild(muteBtn);
+    volWrap.appendChild(slider);
+    controls.appendChild(volWrap);
     wrap.appendChild(controls);
+    // 比率をTwitchに合わせるボタン（右下）
+    const ratioBtn = doc.createElement('button');
+    ratioBtn.id = 'tm-pip-ratio';
+    ratioBtn.title = '画面の比率をTwitchに合わせる';
+    ratioBtn.innerHTML = PIP_RATIO_SVG;
+    ratioBtn.addEventListener('click', () => { safe(() => { _pipFitRatio(); }); });
+    wrap.appendChild(ratioBtn);
+    // 画面クリックで再生／一時停止（ボタン類のクリックは除く。窓自体に付けるので差し替えでも切れない）
+    wrap.addEventListener('click', (e) => {
+      safe(() => {
+        if (e.target.closest('#tm-pip-controls, #tm-pip-ratio, #tm-pip-close')) return;
+        _pipVideoClickToggle();
+      });
+    });
     doc.body.appendChild(wrap);
     _pipVolumeSlider = slider;
     _pipMuteBtn = muteBtn;
-    video.addEventListener('click', _pipVideoClickToggle);
-    video.addEventListener('volumechange', _pipVolumeChange);
+    _pipPlayBtn = playBtn;
+    _bindPipVideo(video);
     syncPipVolume();
     _pipLayer = layer;
     _pipLaneUsedAt = [];
     _pipActiveCount = 0;
     pipWin.addEventListener('pagehide', closeDocPip);
-    _pipWatchTimer = setInterval(watchPipVideo, 1000);
+    _startPipVideoWatch();
     updatePipButtonLook();
     showToast('📺 弾幕付きPiPを開きました');
   }
