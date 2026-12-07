@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.10
+// @version      1.11
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2598,6 +2598,10 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
 #tm-pip-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 30; }
 #tm-pip-close { position: absolute; top: 8px; right: 8px; z-index: 40; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
 #tm-pip-close:hover { background: rgba(0,0,0,0.85); }
+#tm-pip-controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: linear-gradient(transparent, rgba(0,0,0,0.75)); }
+#tm-pip-mute { flex: 0 0 auto; width: 28px; height: 28px; border: none; border-radius: 50%; background: transparent; color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
+#tm-pip-mute:hover { background: rgba(255,255,255,0.15); }
+#tm-pip-volume { flex: 1 1 auto; accent-color: #a970ff; cursor: pointer; }
 `;
 
   const PIP_ICON_SVG = `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.8"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor"/></svg>`;
@@ -2666,6 +2670,22 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     });
   }
 
+  // PiP窓の音量表示を映像の実際の音量に合わせる（スライダー操作・ミュート・外部からの変更すべて）
+  let _pipVolumeSlider = null;
+  let _pipMuteBtn = null;
+  function syncPipVolume() {
+    safe(() => {
+      if (!_pipVideo) return;
+      if (_pipVolumeSlider) {
+        _pipVolumeSlider.value = String(Math.round((_pipVideo.muted ? 0 : _pipVideo.volume) * 100));
+      }
+      if (_pipMuteBtn) {
+        _pipMuteBtn.textContent = (_pipVideo.muted || _pipVideo.volume === 0) ? '🔇' : '🔊';
+      }
+    });
+  }
+  function _pipVolumeChange() { syncPipVolume(); }
+
   // 映像が差し替えられていないか監視し、差し替えられていたら新しい映像をPiP窓へ入れ直す
   function watchPipVideo() {
     if (!_pipWindow || !_pipVideo) return;
@@ -2676,6 +2696,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
       const wrap = _pipWindow.document.getElementById('tm-pip-wrap');
       if (!wrap) return;
       _pipVideo.removeEventListener('click', _pipVideoClickToggle);
+      _pipVideo.removeEventListener('volumechange', _pipVolumeChange);
       safe(() => _pipVideo.pause());
       if (_pipVideoOrig && _pipVideoOrig.parent) {
         _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
@@ -2683,7 +2704,9 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
       _pipVideo = current;
       _pipVideoOrig = { parent: current.parentElement, next: current.nextSibling };
       current.addEventListener('click', _pipVideoClickToggle);
+      current.addEventListener('volumechange', _pipVolumeChange);
       wrap.insertBefore(current, wrap.firstChild);
+      syncPipVolume();
     });
   }
 
@@ -2693,6 +2716,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     safe(() => {
       if (_pipVideo) {
         _pipVideo.removeEventListener('click', _pipVideoClickToggle);
+        _pipVideo.removeEventListener('volumechange', _pipVolumeChange);
         if (_pipVideoOrig && _pipVideoOrig.parent) {
           _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
         }
@@ -2701,6 +2725,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     _pipWindow = null;
     _pipVideo = null;
     _pipVideoOrig = null;
+    _pipVolumeSlider = null;
+    _pipMuteBtn = null;
     _pipLayer = null;
     _pipLaneUsedAt = [];
     _pipActiveCount = 0;
@@ -2748,8 +2774,43 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     wrap.appendChild(video); // 映像をPiP窓へ移動（再生は続く）
     wrap.appendChild(layer);
     wrap.appendChild(closeBtn);
+    const controls = doc.createElement('div');
+    controls.id = 'tm-pip-controls';
+    const muteBtn = doc.createElement('button');
+    muteBtn.id = 'tm-pip-mute';
+    muteBtn.textContent = '🔊';
+    muteBtn.addEventListener('click', () => {
+      safe(() => {
+        if (!_pipVideo) return;
+        _pipVideo.muted = !_pipVideo.muted;
+        syncPipVolume();
+      });
+    });
+    const slider = doc.createElement('input');
+    slider.id = 'tm-pip-volume';
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '100';
+    slider.step = '1';
+    slider.value = String(Math.round((video.muted ? 0 : video.volume) * 100));
+    slider.addEventListener('input', () => {
+      safe(() => {
+        if (!_pipVideo) return;
+        const v = parseInt(slider.value, 10) / 100;
+        _pipVideo.volume = v;
+        if (v > 0) _pipVideo.muted = false;
+        syncPipVolume();
+      });
+    });
+    controls.appendChild(muteBtn);
+    controls.appendChild(slider);
+    wrap.appendChild(controls);
     doc.body.appendChild(wrap);
+    _pipVolumeSlider = slider;
+    _pipMuteBtn = muteBtn;
     video.addEventListener('click', _pipVideoClickToggle);
+    video.addEventListener('volumechange', _pipVolumeChange);
+    syncPipVolume();
     _pipLayer = layer;
     _pipLaneUsedAt = [];
     _pipActiveCount = 0;
