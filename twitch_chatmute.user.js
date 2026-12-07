@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.15
+// @version      1.16
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2596,8 +2596,6 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
 #tm-pip-wrap { position: relative; width: 100%; height: 100%; background: #000; }
 #tm-pip-wrap video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
 #tm-pip-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 30; }
-#tm-pip-close { position: absolute; top: 8px; right: 8px; z-index: 40; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
-#tm-pip-close:hover { background: rgba(0,0,0,0.85); }
 #tm-pip-controls { position: absolute; left: 10px; bottom: 8px; z-index: 40; display: flex; align-items: center; gap: 2px; background: transparent; border: none; padding: 0; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
 #tm-pip-wrap:hover #tm-pip-controls, #tm-pip-wrap:hover #tm-pip-ratio { opacity: 1; pointer-events: auto; }
 #tm-pip-mute { flex: 0 0 auto; width: 30px; height: 30px; border: none; border-radius: 6px; background: transparent; color: #fff; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.7)); }
@@ -2784,20 +2782,14 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
   function _pipFitRatio() {
     safe(() => {
       if (!_pipVideo || !_pipWindow) return;
-      const ar = (_pipVideo.videoWidth > 0 && _pipVideo.videoHeight > 0)
-        ? _pipVideo.videoWidth / _pipVideo.videoHeight : 16 / 9;
+      const ar = 16 / 9;
       const chromeW = Math.max(0, _pipWindow.outerWidth - _pipWindow.innerWidth);
       const chromeH = Math.max(0, _pipWindow.outerHeight - _pipWindow.innerHeight);
       let w = _pipWindow.innerWidth;
       let h = _pipWindow.innerHeight;
       if (w / h > ar) w = Math.round(h * ar);
       else h = Math.round(w / ar);
-      const newW = w + chromeW, newH = h + chromeH;
-      // 右下（比率ボタンの位置）を基準にする。窓が上や左へ動かないようにする。
-      const oldX = _pipWindow.screenX, oldY = _pipWindow.screenY;
-      const oldW = _pipWindow.outerWidth, oldH = _pipWindow.outerHeight;
-      _pipWindow.resizeTo(newW, newH);
-      _pipWindow.moveTo(oldX + (oldW - newW), oldY + (oldH - newH));
+      _pipWindow.resizeTo(w + chromeW, h + chromeH);
     });
   }
 
@@ -2862,13 +2854,8 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     wrap.id = 'tm-pip-wrap';
     const layer = doc.createElement('div');
     layer.id = 'tm-pip-layer';
-    const closeBtn = doc.createElement('button');
-    closeBtn.id = 'tm-pip-close';
-    closeBtn.textContent = '×';
-    closeBtn.addEventListener('click', (e) => { e.stopPropagation(); pipWin.close(); });
     wrap.appendChild(video); // 映像をPiP窓へ移動（再生は続く）
     wrap.appendChild(layer);
-    wrap.appendChild(closeBtn);
     const controls = doc.createElement('div');
     controls.id = 'tm-pip-controls';
     const volWrap = doc.createElement('div');
@@ -2908,10 +2895,10 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     volWrap.appendChild(slider);
     controls.appendChild(volWrap);
     wrap.appendChild(controls);
-    // 比率をTwitchに合わせるボタン（右下）
+    // 比率を16:9に合わせるボタン（右下）
     const ratioBtn = doc.createElement('button');
     ratioBtn.id = 'tm-pip-ratio';
-    ratioBtn.title = '画面の比率をTwitchに合わせる';
+    ratioBtn.title = '画面の比率を16:9に合わせる';
     ratioBtn.innerHTML = PIP_RATIO_SVG;
     ratioBtn.addEventListener('click', (e) => { e.stopPropagation(); safe(() => { _pipFitRatio(); }); });
     wrap.appendChild(ratioBtn);
