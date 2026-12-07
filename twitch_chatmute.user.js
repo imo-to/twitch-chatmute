@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.9
+// @version      1.10
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -3686,14 +3686,13 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   //   1. ヘッダーのタイトルが「チャンネルポイントで予想」
   //   2. 畳まれた状態（.highlight__collapsed）＝ ポイント入力画面ではない
   //   3. ボタンのラベルが「予想」（締め切り・詳細／結果のバナーは「詳細」）
-  // 同じ予想の再描画・開閉は、バナー要素そのもの（ノード同一性）と
-  // 問題文＋120秒の二重の鍵で1回だけに絞る。バナーがDOMから消えたら
-  // ノードの鍵だけ外し、問題文の鍵は120秒残す（再描画での二重鳴りを防ぎつつ、
-  // 別の問題文の新予想はすぐ鳴らす。同じ問題文の新予想は120秒後から鳴る）。
+  // 同じ予想の再描画・開閉は、バナー要素そのもの（ノード同一性）だけで
+  // 1回だけに絞る。時間のルールは入れない（本人の指定：問題文は
+  // 「ゲームの勝敗」「勝つか負けるか」のように繰り返しが多く、同じ問題文の
+  // 新しい予想でも鳴らしてほしいため）。新しいバナー要素が出たら、
+  // 問題文が同じでも新しい予想として鳴らす。
   let _predictionWatcher = null;
   let _predictionLastNode = null;
-  let _predictionLastKey = null;
-  let _predictionLastAt = 0;
   let _notifyAudioCtx = null;
 
   function findStartedPredictionBanner() {
@@ -3718,21 +3717,15 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
 
   function checkPredictionStart() {
     if (!isPredictionNotifyEnabled()) return;
-    // 前の予想バナーがDOMから消えていたらノードの鍵だけ外す
-    // （問題文の鍵は120秒残し、再描画での二重鳴りを防ぐ）
+    // 前の予想バナーがDOMから消えていたらノードの鍵を外す
     if (_predictionLastNode && !_predictionLastNode.isConnected) {
       _predictionLastNode = null;
     }
     const hl = findStartedPredictionBanner();
     if (!hl) return;
     if (hl === _predictionLastNode) return; // 同じ予想の再描画・開閉は無視
-    const key = getPredictionQuestion(hl) || 'prediction';
-    const now = Date.now();
-    if (key === _predictionLastKey && now - _predictionLastAt < 120000) return; // 同じ問題文は120秒以内なら1回だけ
     _predictionLastNode = hl;
-    _predictionLastKey = key;
-    _predictionLastAt = now;
-    notifyPredictionStart(hl, key);
+    notifyPredictionStart(hl, getPredictionQuestion(hl));
   }
 
   function requestPredictionNotificationPermission() {
