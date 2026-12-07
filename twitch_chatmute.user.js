@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.8
+// @version      1.9
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -3679,14 +3679,61 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
      - 通知はブラウザの Notification 権限が必要。設定でONにしたときに
        許可を求める（クリック直後なので許可ダイアログが出やすい）
   ================================================================ */
-  const PREDICTION_SELECTORS =
-    '[data-test-selector*="prediction"],' +
-    '[data-a-target*="prediction"],' +
-    '[class*="prediction"]';
+  // 予想のバナーは状態が4つほどある（開始／ポイント入力／締め切り・詳細／結果）。
+  // 旧実装は data-test-selector 等に "prediction" を含む要素を全部見ていたため、
+  // 状態が変わるたび・バナーを開閉するたびに新しい要素が現れて音が何度も鳴った。
+  // 開始したときだけ鳴らすため、開始バナーだけをこの3条件で見分ける。
+  //   1. ヘッダーのタイトルが「チャンネルポイントで予想」
+  //   2. 畳まれた状態（.highlight__collapsed）＝ ポイント入力画面ではない
+  //   3. ボタンのラベルが「予想」（締め切り・詳細／結果のバナーは「詳細」）
+  // 同じ予想の再描画・開閉は、バナー要素そのもの（ノード同一性）と
+  // 問題文＋120秒の二重の鍵で1回だけに絞る。バナーがDOMから消えたら
+  // ノードの鍵だけ外し、問題文の鍵は120秒残す（再描画での二重鳴りを防ぎつつ、
+  // 別の問題文の新予想はすぐ鳴らす。同じ問題文の新予想は120秒後から鳴る）。
   let _predictionWatcher = null;
-  let _lastPredictionKey = null;
-  let _lastPredictionAt = 0;
+  let _predictionLastNode = null;
+  let _predictionLastKey = null;
+  let _predictionLastAt = 0;
   let _notifyAudioCtx = null;
+
+  function findStartedPredictionBanner() {
+    const banners = document.querySelectorAll('.community-highlight');
+    for (const hl of banners) {
+      const titleEl = hl.querySelector('[data-test-selector="community-prediction-highlight-header__title"]');
+      if (!titleEl || titleEl.textContent.trim() !== 'チャンネルポイントで予想') continue;
+      if (!hl.querySelector('.highlight__collapsed')) continue;
+      const btnLabel = hl.querySelector('[data-a-target="tw-core-button-label-text"]');
+      if (!btnLabel || btnLabel.textContent.trim() !== '予想') continue;
+      return hl;
+    }
+    return null;
+  }
+
+  function getPredictionQuestion(hl) {
+    // 問題文は ScTitleText-sc-* の <p>（title 属性にも同じ文が入っている）。
+    // クラス名は styled-components のハッシュ付きなので部分一致で探す。
+    const q = hl.querySelector('[class*="ScTitleText"]');
+    return safe(() => (q && (q.getAttribute('title') || q.textContent) || '').trim(), '');
+  }
+
+  function checkPredictionStart() {
+    if (!isPredictionNotifyEnabled()) return;
+    // 前の予想バナーがDOMから消えていたらノードの鍵だけ外す
+    // （問題文の鍵は120秒残し、再描画での二重鳴りを防ぐ）
+    if (_predictionLastNode && !_predictionLastNode.isConnected) {
+      _predictionLastNode = null;
+    }
+    const hl = findStartedPredictionBanner();
+    if (!hl) return;
+    if (hl === _predictionLastNode) return; // 同じ予想の再描画・開閉は無視
+    const key = getPredictionQuestion(hl) || 'prediction';
+    const now = Date.now();
+    if (key === _predictionLastKey && now - _predictionLastAt < 120000) return; // 同じ問題文は120秒以内なら1回だけ
+    _predictionLastNode = hl;
+    _predictionLastKey = key;
+    _predictionLastAt = now;
+    notifyPredictionStart(hl, key);
+  }
 
   function requestPredictionNotificationPermission() {
     safe(() => {
@@ -3718,14 +3765,8 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     });
   }
 
-  function notifyPredictionStart(cardEl) {
+  function notifyPredictionStart(hl, question) {
     if (!isPredictionNotifyEnabled()) return;
-    const text = safe(() => (cardEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100), '');
-    const key = text || 'prediction';
-    const now = Date.now();
-    if (key === _lastPredictionKey && now - _lastPredictionAt < 120000) return; // 同じ予想の再描画は無視
-    _lastPredictionKey = key;
-    _lastPredictionAt = now;
     const title = '🔮 予想が始まりました';
     showToast(title);
     playNotifySound();
@@ -3733,40 +3774,32 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
       if (typeof Notification === 'undefined') return;
       if (Notification.permission === 'granted') {
         const n = new Notification(title, {
-          body: text || 'チャンネルの予想が始まりました',
+          body: question && question !== 'prediction' ? question : 'チャンネルの予想が始まりました',
           tag: 'tm-prediction',
           icon: 'https://static.twitchcdn.net/assets/favicon-32-e29e246c157142c94346.png'
         });
         n.onclick = () => { safe(() => window.focus()); safe(() => n.close()); };
       } else if (Notification.permission === 'default') {
         const p = Notification.requestPermission();
-        if (p && p.then) p.then(granted => { if (granted === 'granted') notifyPredictionStart(cardEl); });
+        if (p && p.then) p.then(granted => { if (granted === 'granted') notifyPredictionStart(hl, question); });
       }
-    });
-  }
-
-  function isPredictionCard(el) {
-    if (!el || el.nodeType !== 1) return false;
-    if (el.closest && el.closest('[data-a-target="chat-line-message"]')) return false; // チャット本文中の「予想」という言葉は対象外
-    return safe(() => el.matches(PREDICTION_SELECTORS) || !!el.querySelector(PREDICTION_SELECTORS), false);
-  }
-
-  function checkPredictionAdded(node) {
-    if (!node || node.nodeType !== 1) return;
-    if (isPredictionCard(node)) { notifyPredictionStart(node); return; }
-    safe(() => {
-      node.querySelectorAll(PREDICTION_SELECTORS).forEach(el => {
-        if (!el.closest('[data-a-target="chat-line-message"]')) notifyPredictionStart(el);
-      });
     });
   }
 
   function setupPredictionWatcher() {
     if (_predictionWatcher || !document.body) return;
     _predictionWatcher = new MutationObserver(mutations => {
+      let relevant = false;
       for (const m of mutations) {
-        for (const node of m.addedNodes) checkPredictionAdded(node);
+        for (const node of [...m.addedNodes, ...m.removedNodes]) {
+          if (node && node.nodeType === 1 && (
+            node.matches('.community-highlight, [data-test-selector*="prediction"]') ||
+            (node.querySelector && node.querySelector('.community-highlight, [data-test-selector*="prediction"]'))
+          )) { relevant = true; break; }
+        }
+        if (relevant) break;
       }
+      if (relevant) checkPredictionStart();
     });
     _predictionWatcher.observe(document.body, { childList: true, subtree: true });
     // 音声の再生準備：初回の操作で AudioContext を起こしておく
