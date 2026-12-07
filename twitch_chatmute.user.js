@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.7
+// @version      1.8
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2405,13 +2405,80 @@
     _danmakuActiveCount = 0;
   }
 
+  // 一番長く空いているレーンを使う
+  function pickDanmakuLane(usedAt) {
+    const now = performance.now();
+    let lane = 0, oldest = Infinity;
+    for (let i = 0; i < DANMAKU_LANES; i++) {
+      const t = usedAt[i] || 0;
+      if (t < oldest) { oldest = t; lane = i; }
+    }
+    usedAt[lane] = now;
+    return lane;
+  }
+
+  // 弾幕アイテムを1つ作る（doc は描画先のドキュメント。PiP窓ではPiP側の document を渡す）
+  function buildDanmakuItem(row, doc, lane) {
+    const body = row.querySelector(
+      '[data-a-target="chat-line-message-body"], .chat-line__message-body, .video-chat__message'
+    );
+    if (!body || !body.childNodes.length) return null;
+    const el = doc.createElement('div');
+    el.className = 'tm-danmaku-item';
+    el.style.fontSize = `${getDanmakuSize()}px`;
+    el.style.opacity = String(getDanmakuOpacity() / 100);
+    if (isDanmakuUserColorEnabled()) {
+      const nameEl = row.querySelector('[data-a-user], [data-a-target="chat-message-username"], .chat-author__display-name');
+      if (nameEl) {
+        const c = safe(() => window.getComputedStyle(nameEl).color, '');
+        if (c) el.style.color = c;
+      }
+    }
+    for (const node of body.childNodes) {
+      const clone = node.cloneNode(true);
+      if (clone.nodeType === Node.ELEMENT_NODE) clone.removeAttribute('id');
+      el.appendChild(clone);
+    }
+    el.style.top = `calc(${(lane * 100 / DANMAKU_LANES).toFixed(2)}% + 2px)`;
+    return el;
+  }
+
+  // 弾幕アイテムをレイヤーに載せて右→左へ流す（isPip は PiP窓のレイヤーかどうか）
+  function animateDanmakuItem(el, layer, isPip) {
+    layer.appendChild(el);
+    if (isPip) _pipActiveCount++;
+    else _danmakuActiveCount++;
+    const hostW = layer.clientWidth || 800;
+    const w = el.offsetWidth || 200;
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      safe(() => el.remove());
+      if (isPip) _pipActiveCount = Math.max(0, _pipActiveCount - 1);
+      else _danmakuActiveCount = Math.max(0, _danmakuActiveCount - 1);
+    };
+    const duration = Math.round(DANMAKU_DURATION_MS / (getDanmakuSpeed() / 10)) + Math.random() * 1500;
+    if (typeof el.animate === 'function') {
+      const anim = el.animate(
+        [{ transform: `translateX(${hostW + 16}px)` }, { transform: `translateX(${-w - 16}px)` }],
+        { duration, easing: 'linear' }
+      );
+      if (anim) { anim.onfinish = done; setTimeout(done, duration + 2500); }
+      else setTimeout(done, duration + 1500);
+    } else {
+      el.style.transform = `translateX(${hostW + 16}px)`;
+      setTimeout(done, duration + 1500);
+    }
+  }
+
   function spawnDanmaku(row) {
     if (!isDanmakuEnabled()) return;
     if (!row || row.dataset.tmDanmaku === '1') return;
     row.dataset.tmDanmaku = '1';
     if (Date.now() < _danmakuArmAt) return;
     const layer = ensureDanmakuLayer();
-    if (!layer) return;
+    if (!layer && !_pipLayer) return;
     if (_danmakuActiveCount >= getDanmakuMax()) return;
     const body = row.querySelector(
       '[data-a-target="chat-line-message-body"], .chat-line__message-body, .video-chat__message'
@@ -2430,55 +2497,14 @@
       for (const [k, t] of _danmakuRecentKeys) if (nowMs - t >= 8000) _danmakuRecentKeys.delete(k);
     }
 
-    // 一番長く空いているレーンを使う
-    const now = performance.now();
-    let lane = 0, oldest = Infinity;
-    for (let i = 0; i < DANMAKU_LANES; i++) {
-      const t = _danmakuLaneUsedAt[i] || 0;
-      if (t < oldest) { oldest = t; lane = i; }
+    if (layer) {
+      const el = buildDanmakuItem(row, document, pickDanmakuLane(_danmakuLaneUsedAt));
+      if (el) animateDanmakuItem(el, layer, false);
     }
-    _danmakuLaneUsedAt[lane] = now;
-
-    const el = document.createElement('div');
-    el.className = 'tm-danmaku-item';
-    el.style.fontSize = `${getDanmakuSize()}px`;
-    el.style.opacity = String(getDanmakuOpacity() / 100);
-    if (isDanmakuUserColorEnabled()) {
-      const nameEl = row.querySelector('[data-a-user], [data-a-target="chat-message-username"], .chat-author__display-name');
-      if (nameEl) {
-        const c = safe(() => window.getComputedStyle(nameEl).color, '');
-        if (c) el.style.color = c;
-      }
-    }
-    for (const node of body.childNodes) {
-      const clone = node.cloneNode(true);
-      if (clone.nodeType === Node.ELEMENT_NODE) clone.removeAttribute('id');
-      el.appendChild(clone);
-    }
-    el.style.top = `calc(${(lane * 100 / DANMAKU_LANES).toFixed(2)}% + 2px)`;
-    layer.appendChild(el);
-    _danmakuActiveCount++;
-
-    const hostW = layer.clientWidth || 800;
-    const w = el.offsetWidth || 200;
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      safe(() => el.remove());
-      _danmakuActiveCount = Math.max(0, _danmakuActiveCount - 1);
-    };
-    const duration = Math.round(DANMAKU_DURATION_MS / (getDanmakuSpeed() / 10)) + Math.random() * 1500;
-    if (typeof el.animate === 'function') {
-      const anim = el.animate(
-        [{ transform: `translateX(${hostW + 16}px)` }, { transform: `translateX(${-w - 16}px)` }],
-        { duration, easing: 'linear' }
-      );
-      if (anim) { anim.onfinish = done; setTimeout(done, duration + 2500); }
-      else setTimeout(done, duration + 1500);
-    } else {
-      el.style.transform = `translateX(${hostW + 16}px)`;
-      setTimeout(done, duration + 1500);
+    // PiP窓が開いていれば、そちらのレイヤーにも同じコメントを流す
+    if (_pipLayer && _pipWindow) {
+      const el = buildDanmakuItem(row, _pipWindow.document, pickDanmakuLane(_pipLaneUsedAt));
+      if (el) animateDanmakuItem(el, _pipLayer, true);
     }
   }
 
@@ -2543,6 +2569,194 @@
       header.appendChild(btn);
       positionDanmakuButton();
     });
+  }
+
+  /* ================================================================
+     Document PiP（弾幕付きPiP）
+     - 通常のPiPは映像だけしか映らないため、弾幕は載せられない。
+       Document PiP（Chrome 116以降）ならPiPの窓の中に映像と弾幕を
+       そのまま出せるので、映像要素をPiP窓へ移動し、弾幕レイヤーも
+       PiP窓の中に作って同じコメントを流す。
+     - 映像がTwitch側で差し替えられた場合（広告・画質変更など）は、
+       監視タイマーで新しい映像要素を見つけてPiP窓へ入れ直す。
+  ================================================================ */
+  let _pipWindow = null;
+  let _pipVideo = null;
+  let _pipVideoOrig = null; // { parent, next }
+  let _pipLayer = null;
+  let _pipLaneUsedAt = [];
+  let _pipActiveCount = 0;
+  let _pipWatchTimer = null;
+
+  const PIP_DANMAKU_CSS = `
+.tm-danmaku-item { position: absolute; left: 0; display: flex; align-items: center; gap: 2px; white-space: nowrap; pointer-events: none; font-size: 21px; font-weight: 700; line-height: 1.3; color: #fff; text-shadow: 0 0 3px rgba(0,0,0,0.9), 1px 1px 2px rgba(0,0,0,0.8); will-change: transform; }
+.tm-danmaku-item img { height: 1.35em; width: auto; vertical-align: middle; }
+.tm-danmaku-item a { color: inherit; text-decoration: none; }
+html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+#tm-pip-wrap { position: relative; width: 100%; height: 100%; background: #000; }
+#tm-pip-wrap video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+#tm-pip-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 30; }
+#tm-pip-close { position: absolute; top: 8px; right: 8px; z-index: 40; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
+#tm-pip-close:hover { background: rgba(0,0,0,0.85); }
+`;
+
+  const PIP_ICON_SVG = `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.8"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor"/></svg>`;
+
+  function findPageVideo() {
+    return document.querySelector('.video-player__container video')
+      || document.querySelector('[data-a-target="video-player"] video')
+      || document.querySelector('video');
+  }
+
+  function updatePipButtonLook() {
+    safe(() => {
+      const btn = document.getElementById('tm-pip-btn');
+      if (btn) {
+        btn.classList.toggle('tm-on', !!_pipWindow);
+        btn.setAttribute('aria-pressed', _pipWindow ? 'true' : 'false');
+      }
+    });
+  }
+
+  // PiPボタンを弾幕ボタンの右隣に置く（弾幕ボタンと同じく絶対配置で重ねる）
+  function positionPipButton() {
+    safe(() => {
+      const btn = document.getElementById('tm-pip-btn');
+      const danBtn = document.getElementById('tm-danmaku-btn');
+      if (!btn || !danBtn) return;
+      const header = btn.closest('.stream-chat-header') || document.querySelector('.stream-chat-header');
+      if (!header) return;
+      if (window.getComputedStyle(header).position === 'static') header.style.position = 'relative';
+      const d = danBtn.getBoundingClientRect();
+      const h = header.getBoundingClientRect();
+      btn.style.position = 'absolute';
+      btn.style.left = `${Math.round(d.right - h.left + 4)}px`;
+      btn.style.top = `${Math.round(d.top - h.top + (d.height - 30) / 2)}px`;
+      btn.style.zIndex = '5';
+    });
+  }
+
+  function ensurePipButton() {
+    safe(() => {
+      if (document.getElementById('tm-pip-btn')) { positionPipButton(); return; }
+      const header = document.querySelector('.stream-chat-header');
+      if (!header) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'tm-pip-btn';
+      btn.className = 'tm-danmaku-icon-btn' + (_pipWindow ? ' tm-on' : '');
+      btn.setAttribute('aria-label', '弾幕付きPiP');
+      btn.setAttribute('aria-pressed', _pipWindow ? 'true' : 'false');
+      btn.title = '弾幕付きでPiP表示';
+      btn.innerHTML = PIP_ICON_SVG;
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleDocPip();
+      });
+      header.appendChild(btn);
+      positionPipButton();
+    });
+  }
+
+  function _pipVideoClickToggle() {
+    safe(() => {
+      if (!_pipVideo) return;
+      if (_pipVideo.paused) _pipVideo.play();
+      else _pipVideo.pause();
+    });
+  }
+
+  // 映像が差し替えられていないか監視し、差し替えられていたら新しい映像をPiP窓へ入れ直す
+  function watchPipVideo() {
+    if (!_pipWindow || !_pipVideo) return;
+    const current = findPageVideo();
+    if (!current || current === _pipVideo) return;
+    if (current.paused || current.readyState < 2) return;
+    safe(() => {
+      const wrap = _pipWindow.document.getElementById('tm-pip-wrap');
+      if (!wrap) return;
+      _pipVideo.removeEventListener('click', _pipVideoClickToggle);
+      safe(() => _pipVideo.pause());
+      if (_pipVideoOrig && _pipVideoOrig.parent) {
+        _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
+      }
+      _pipVideo = current;
+      _pipVideoOrig = { parent: current.parentElement, next: current.nextSibling };
+      current.addEventListener('click', _pipVideoClickToggle);
+      wrap.insertBefore(current, wrap.firstChild);
+    });
+  }
+
+  function closeDocPip() {
+    if (!_pipWindow && !_pipVideo) return;
+    safe(() => { if (_pipWatchTimer) { clearInterval(_pipWatchTimer); _pipWatchTimer = null; } });
+    safe(() => {
+      if (_pipVideo) {
+        _pipVideo.removeEventListener('click', _pipVideoClickToggle);
+        if (_pipVideoOrig && _pipVideoOrig.parent) {
+          _pipVideoOrig.parent.insertBefore(_pipVideo, _pipVideoOrig.next);
+        }
+      }
+    });
+    _pipWindow = null;
+    _pipVideo = null;
+    _pipVideoOrig = null;
+    _pipLayer = null;
+    _pipLaneUsedAt = [];
+    _pipActiveCount = 0;
+    updatePipButtonLook();
+  }
+
+  async function toggleDocPip() {
+    if (_pipWindow) { safe(() => _pipWindow.close()); return; }
+    if (!('documentPictureInPicture' in window)) {
+      showToast('このブラウザはDocument PiPに対応していません（Chrome 116以降が必要です）');
+      return;
+    }
+    const video = findPageVideo();
+    if (!video) { showToast('映像が見つかりませんでした'); return; }
+    let pipWin;
+    try {
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
+      pipWin = await documentPictureInPicture.requestWindow({
+        width: 640,
+        height: Math.round(640 * vh / vw)
+      });
+    } catch (err) {
+      logWarn('doc pip request failed', err);
+      return;
+    }
+    // 弾幕がOFFのままだとPiPに何も流れないので、開くときにONにする
+    if (!isDanmakuEnabled()) setDanmakuEnabled(true);
+    _pipWindow = pipWin;
+    _pipVideo = video;
+    _pipVideoOrig = { parent: video.parentElement, next: video.nextSibling };
+    const doc = pipWin.document;
+    doc.title = 'Twitch - 弾幕PiP';
+    const st = doc.createElement('style');
+    st.textContent = PIP_DANMAKU_CSS;
+    doc.head.appendChild(st);
+    const wrap = doc.createElement('div');
+    wrap.id = 'tm-pip-wrap';
+    const layer = doc.createElement('div');
+    layer.id = 'tm-pip-layer';
+    const closeBtn = doc.createElement('button');
+    closeBtn.id = 'tm-pip-close';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => pipWin.close());
+    wrap.appendChild(video); // 映像をPiP窓へ移動（再生は続く）
+    wrap.appendChild(layer);
+    wrap.appendChild(closeBtn);
+    doc.body.appendChild(wrap);
+    video.addEventListener('click', _pipVideoClickToggle);
+    _pipLayer = layer;
+    _pipLaneUsedAt = [];
+    _pipActiveCount = 0;
+    pipWin.addEventListener('pagehide', closeDocPip);
+    _pipWatchTimer = setInterval(watchPipVideo, 1000);
+    updatePipButtonLook();
+    showToast('📺 弾幕付きPiPを開きました');
   }
 
   /* ================================================================
@@ -6292,6 +6506,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     createSettingsButton();
     createPickerButton();
     ensureDanmakuButton();
+    ensurePipButton();
     startCustomHiddenObserver();
     startButtonPlacementWatch();
     if (chatContainer) setupObserver(chatContainer);
@@ -7893,7 +8108,9 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
 
   // 弾幕ボタンがSPA再描画で消えたら戻す
   setInterval(() => { if (!document.getElementById('tm-danmaku-btn')) ensureDanmakuButton(); }, 2500);
+  setInterval(() => { ensurePipButton(); }, 2500);
   setTimeout(ensureDanmakuButton, 1500);
+  setTimeout(ensurePipButton, 1500);
 
   // ボーナスサブ / channel-skins バナーを CSSで一括非表示（以前の setInterval ループは不要）
   // → これはもうスタイルシート側の [data-test-selector*="channel-skins"] でカバーされているため、スクリプトレベルでの処理は不要
