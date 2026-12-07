@@ -8,9 +8,9 @@ Twitchのチャットで、ユーザーをワンクリックでミュートで�
 
 ## ダウンロード（クリックですぐ落ちます）
 
-- [ユーザースクリプト版（Tampermonkey用）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.9/twitch_chatmute.user.js)
-- [拡張機能版（Chrome / Edge用zip）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.9/twitch-chatmute-extension-v1.9.zip)
-- [共有ミュートリスト（2,251人分・ユーザー名のみ）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.9/mute-list_share_2026-11-24.json)
+- [ユーザースクリプト版（Tampermonkey用）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.10/twitch_chatmute.user.js)
+- [拡張機能版（Chrome / Edge用zip）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.10/twitch-chatmute-extension-v1.10.zip)
+- [共有ミュートリスト（2,251人分・ユーザー名のみ）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.10/mute-list_share_2026-11-24.json)
 
 ## 入れ方
 
