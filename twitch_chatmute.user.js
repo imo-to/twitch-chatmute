@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.11
+// @version      1.12
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2598,13 +2598,20 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
 #tm-pip-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 30; }
 #tm-pip-close { position: absolute; top: 8px; right: 8px; z-index: 40; width: 28px; height: 28px; border: none; border-radius: 50%; background: rgba(0,0,0,0.6); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
 #tm-pip-close:hover { background: rgba(0,0,0,0.85); }
-#tm-pip-controls { position: absolute; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: linear-gradient(transparent, rgba(0,0,0,0.75)); }
-#tm-pip-mute { flex: 0 0 auto; width: 28px; height: 28px; border: none; border-radius: 50%; background: transparent; color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
-#tm-pip-mute:hover { background: rgba(255,255,255,0.15); }
-#tm-pip-volume { flex: 1 1 auto; accent-color: #a970ff; cursor: pointer; }
+#tm-pip-controls { position: absolute; left: 8px; bottom: 8px; z-index: 40; width: 33%; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: rgba(0,0,0,0.66); border: 1px solid rgba(255,255,255,0.07); border-radius: 8px; opacity: 0; pointer-events: none; transition: opacity .15s ease; }
+#tm-pip-wrap:hover #tm-pip-controls { opacity: 1; pointer-events: auto; }
+#tm-pip-mute { flex: 0 0 auto; width: 24px; height: 24px; border: none; border-radius: 4px; background: transparent; color: #f5f5f5; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+#tm-pip-mute:hover { background: rgba(255,255,255,0.12); }
+#tm-pip-mute svg { width: 20px; height: 20px; }
+#tm-pip-volume { flex: 1 1 auto; min-width: 0; -webkit-appearance: none; appearance: none; height: 4px; border-radius: 2px; background: rgba(255,255,255,0.25); outline: none; cursor: pointer; }
+#tm-pip-volume::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; }
+#tm-pip-volume::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; cursor: pointer; }
 `;
 
   const PIP_ICON_SVG = `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.8"/><rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor"/></svg>`;
+
+  const PIP_SOUND_ON_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" fill="currentColor"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18 6.5a8 8 0 0 1 0 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+  const PIP_SOUND_OFF_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4z" fill="currentColor"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
 
   function findPageVideo() {
     return document.querySelector('.video-player__container video')
@@ -2671,16 +2678,20 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
   }
 
   // PiP窓の音量表示を映像の実際の音量に合わせる（スライダー操作・ミュート・外部からの変更すべて）
+  // _pipLastVolume はミュート前の音量。解除時にここへ戻す。
+  // 外部からの音量変更も覚えるが、解除直後の再確認は解除時点の値を閉じ込めて使う。
   let _pipVolumeSlider = null;
   let _pipMuteBtn = null;
+  let _pipLastVolume = 0.5;
   function syncPipVolume() {
     safe(() => {
       if (!_pipVideo) return;
+      if (!_pipVideo.muted && _pipVideo.volume > 0) _pipLastVolume = _pipVideo.volume;
       if (_pipVolumeSlider) {
         _pipVolumeSlider.value = String(Math.round((_pipVideo.muted ? 0 : _pipVideo.volume) * 100));
       }
       if (_pipMuteBtn) {
-        _pipMuteBtn.textContent = (_pipVideo.muted || _pipVideo.volume === 0) ? '🔇' : '🔊';
+        _pipMuteBtn.innerHTML = (_pipVideo.muted || _pipVideo.volume === 0) ? PIP_SOUND_OFF_SVG : PIP_SOUND_ON_SVG;
       }
     });
   }
@@ -2774,15 +2785,35 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     wrap.appendChild(video); // 映像をPiP窓へ移動（再生は続く）
     wrap.appendChild(layer);
     wrap.appendChild(closeBtn);
+    // 初期音量はバーの半分までに抑える（開いた瞬間の大音量を防ぐ）
+    if (video.volume > 0.5) video.volume = 0.5;
+    _pipLastVolume = video.volume > 0 ? video.volume : 0.5;
     const controls = doc.createElement('div');
     controls.id = 'tm-pip-controls';
     const muteBtn = doc.createElement('button');
     muteBtn.id = 'tm-pip-mute';
-    muteBtn.textContent = '🔊';
+    muteBtn.innerHTML = PIP_SOUND_ON_SVG;
     muteBtn.addEventListener('click', () => {
       safe(() => {
         if (!_pipVideo) return;
-        _pipVideo.muted = !_pipVideo.muted;
+        if (_pipVideo.muted) {
+          const restoreTo = _pipLastVolume > 0 ? _pipLastVolume : 0.5;
+          _pipVideo.muted = false;
+          _pipVideo.volume = restoreTo;
+          // Twitch側が音量を戻してしまう場合に備え、少し後で2回確認して戻す
+          [150, 500].forEach(delay => {
+            setTimeout(() => {
+              safe(() => {
+                if (_pipVideo && !_pipVideo.muted && Math.abs(_pipVideo.volume - restoreTo) > 0.01) {
+                  _pipVideo.volume = restoreTo;
+                }
+              });
+            }, delay);
+          });
+        } else {
+          if (_pipVideo.volume > 0) _pipLastVolume = _pipVideo.volume;
+          _pipVideo.muted = true;
+        }
         syncPipVolume();
       });
     });
@@ -2798,7 +2829,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
         if (!_pipVideo) return;
         const v = parseInt(slider.value, 10) / 100;
         _pipVideo.volume = v;
-        if (v > 0) _pipVideo.muted = false;
+        if (v > 0) { _pipLastVolume = v; _pipVideo.muted = false; }
         syncPipVolume();
       });
     });
