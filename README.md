@@ -1,16 +1,16 @@
 # Twitch Chat mute +
 
 Twitchのチャットで、ユーザーをワンクリックでミュートできるツールです。ミュートした人のコメントは一緒に消えます。
-おまけ機能：NGワード / 繰り返しコメントの非表示 / ニコニコ風弾幕 / チャンネルポイントのボーナス自動回収 など
+おまけ機能：NGワード / 定型文 / 繰り返しコメントの非表示 / ニコニコ風弾幕 / チャンネルポイントのボーナス自動回収 など
 
 **公式のブロックとの違い**
 公式ブロックは「ユーザー名をクリック → 三点リーダー → ブロック」の3クリックが必要で、ブロックしてもその人のコメントはチャットに残ります。このツールはワンクリックでミュートできてコメントも一緒に消え、ミュートしたユーザーをあとからまとめてブロックに追加することもできます。
 
 ## ダウンロード（クリックですぐ落ちます）
 
-- [ユーザースクリプト版（Tampermonkey用）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.16/twitch_chatmute.user.js)
-- [拡張機能版（Chrome / Edge用zip）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.16/twitch-chatmute-extension-v1.16.zip)
-- [共有ミュートリスト（2,251人分・ユーザー名のみ）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.16/mute-list_share_2026-11-24.json)
+- [ユーザースクリプト版（Tampermonkey用）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.17/twitch_chatmute.user.js)
+- [拡張機能版（Chrome / Edge用zip）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.17/twitch-chatmute-extension-v1.17.zip)
+- [共有ミュートリスト（2,251人分・ユーザー名のみ）](https://github.com/imo-to/twitch-chatmute/releases/download/v1.17/mute-list_share_2026-11-24.json)
 
 ## 入れ方
 

@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.16
+// @version      1.17
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -277,7 +277,7 @@
   const DANMAKU_SPEED_KEY = 'tm_danmaku_speed_v1';       // 弾幕の速度（10=等速、5〜20）
   const DANMAKU_OPACITY_KEY = 'tm_danmaku_opacity_v1';   // 弾幕の透明度（%、100=不透明）
   const DANMAKU_SIZE_KEY = 'tm_danmaku_size_v1';         // 弾幕の文字サイズ（px）
-  const DANMAKU_MAX_KEY = 'tm_danmaku_max_v1';           // 弾幕の同時表示数
+  const DANMAKU_MAX_KEY = 'tm_danmaku_max_v1';           // 弾幕の表示制限（0=上限なし、4〜60=同時表示の目安）
   const DANMAKU_USER_COLOR_KEY = 'tm_danmaku_user_color_v1'; // 弾幕にユーザー色を使うか（デフォルトOFF）
   const MAX_MUTED    = 1000000; // ブラウザのlocalStorage容量が実際の上限になる
   const PAGE_SIZE    = 100;
@@ -2073,6 +2073,170 @@
     document.addEventListener('pointerdown', _filterSamplesDownHandler, true);
   }
 
+  /* ---------- 定型文 ---------- */
+  const PHRASES_KEY = 'tm_phrases_v1';
+  function getPhrases() {
+    const arr = safe(() => JSON.parse(lsGet(PHRASES_KEY) || '[]'), []);
+    return Array.isArray(arr) ? arr.filter(p => typeof p === 'string' && p.trim()) : [];
+  }
+  function savePhrases(arr) {
+    safe(() => lsSet(PHRASES_KEY, JSON.stringify(arr)));
+  }
+  function addPhrase(text) {
+    const t = (text || '').trim();
+    if (!t) return;
+    const arr = getPhrases();
+    if (arr.includes(t)) return;
+    arr.push(t);
+    savePhrases(arr);
+  }
+  function removePhrase(text) {
+    savePhrases(getPhrases().filter(p => p !== text));
+  }
+
+  // 定型文ボタン：スタンプボタン（emote-picker-button）の左に置く。
+  // 押すと一覧ポップアップが出て、選ぶと入力欄に入るだけ（送信はしない）。
+  let _phrasePopup = null;
+  function closePhrasePopup() { if (_phrasePopup) { _phrasePopup.remove(); _phrasePopup = null; } }
+  async function insertPhraseToInput(text) {
+    const editor = document.querySelector('[data-a-target="chat-input"][contenteditable], [data-test-selector="chat-input"][contenteditable], .chat-wysiwyg-input__editor');
+    if (!editor) return false;
+    editor.focus();
+    // キャレットをエディタ内の最後の文字位置へ置く（フォーカスだけでは入らない場合がある）
+    safe(() => {
+      const sel = window.getSelection();
+      if (!sel) return;
+      const leaves = editor.querySelectorAll('[data-slate-leaf]');
+      const anchor = leaves.length ? leaves[leaves.length - 1] : editor;
+      const range = document.createRange();
+      range.selectNodeContents(anchor);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
+    // エディタ（Slate）の中の文字を取り出す
+    const leafText = () => safe(() => {
+      const leaves = editor.querySelectorAll('[data-slate-leaf], [data-slate-string]');
+      if (leaves.length) {
+        let t = '';
+        leaves.forEach(l => { t += l.textContent; });
+        return t;
+      }
+      const ph = editor.querySelector('.chat-wysiwyg-input__placeholder');
+      const all = editor.textContent || '';
+      return all.replace(ph ? (ph.textContent || '') : '', '');
+    }, '');
+    const beforeLen = leafText().length;
+    // Slateの反映は非同期なので、少し待ってから「増えたか」で成否を判定する
+    // （即時チェックだと未反映と誤認して次の方法も実行され、二重入力になる）
+    const wait = (ms) => new Promise(r => setTimeout(r, ms));
+    const inserted = async () => {
+      await wait(90);
+      const t = leafText();
+      return t.length >= beforeLen + text.length && t.includes(text);
+    };
+    // 1) beforeinput：Slateがネイティブに処理する正式な入力経路
+    safe(() => {
+      editor.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: text }));
+    });
+    if (await inserted()) return true;
+    // 2) paste：貼り付けとして入れるとSlateがモデルへ取り込む
+    safe(() => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', text);
+      editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+    });
+    if (await inserted()) return true;
+    // 3) execCommand
+    safe(() => { document.execCommand('insertText', false, text); });
+    if (await inserted()) return true;
+    // 4) 最終手段：テキストノードを直接挿入
+    safe(() => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        range.insertNode(document.createTextNode(text));
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        editor.appendChild(document.createTextNode(text));
+      }
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    });
+    return inserted();
+  }
+  function togglePhrasePopup(anchorBtn) {
+    if (_phrasePopup) { closePhrasePopup(); return; }
+    const phrases = getPhrases();
+    const pop = document.createElement('div');
+    pop.id = 'tm-phrase-popup';
+    if (!phrases.length) {
+      const d = document.createElement('div');
+      d.className = 'tm-phrase-empty';
+      d.textContent = '定型文なし（パネルで追加）';
+      pop.appendChild(d);
+    } else {
+      phrases.forEach(p => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tm-phrase-item';
+        b.textContent = p;
+        b.title = p;
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          closePhrasePopup();
+          insertPhraseToInput(p);
+        });
+        pop.appendChild(b);
+      });
+    }
+    document.body.appendChild(pop);
+    const r = anchorBtn.getBoundingClientRect();
+    pop.style.left = `${Math.max(4, Math.min(r.left, window.innerWidth - 250))}px`;
+    pop.style.bottom = `${Math.max(4, window.innerHeight - r.top + 6)}px`;
+    _phrasePopup = pop;
+  }
+  function ensurePhraseButton() {
+    if (document.getElementById('tm-phrase-btn')) return;
+    const emoteBtn = document.querySelector('[data-a-target="emote-picker-button"]');
+    if (!emoteBtn || !emoteBtn.parentElement || !emoteBtn.parentElement.parentElement) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'tm-phrase-btn';
+    btn.title = '定型文';
+    btn.setAttribute('aria-label', '定型文');
+    btn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zM7 7h10v2H7zm0 4h7v2H7z"/></svg>';
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      togglePhrasePopup(btn);
+    });
+    // スタンプボタンと同じ作りのラッパーで包んでから、その直前（＝スタンプボタンの左）へ。
+    const wrap = document.createElement('div');
+    if (emoteBtn.parentElement.className) wrap.className = emoteBtn.parentElement.className;
+    wrap.style.display = 'flex';
+    wrap.style.alignItems = 'center';
+    wrap.appendChild(btn);
+    emoteBtn.parentElement.parentElement.insertBefore(wrap, emoteBtn.parentElement);
+    alignPhraseButton();
+  }
+  // 定型文ボタンの縦位置を、スタンプボタンの中心に実測で合わせる
+  function alignPhraseButton() {
+    safe(() => {
+      const btn = document.getElementById('tm-phrase-btn');
+      const emoteBtn = document.querySelector('[data-a-target="emote-picker-button"]');
+      if (!btn || !emoteBtn || !btn.parentElement) return;
+      const wrap = btn.parentElement;
+      wrap.style.transform = '';
+      const br = btn.getBoundingClientRect();
+      const er = emoteBtn.getBoundingClientRect();
+      if (!br.height || !er.height) return;
+      const dy = (er.top + er.height / 2) - (br.top + br.height / 2);
+      if (Math.abs(dy) >= 1) wrap.style.transform = `translateY(${dy.toFixed(1)}px)`;
+    });
+  }
+
   /* ---------- キーボードショートカット（設定で変更可能） ----------
      デフォルト 単体キー P: ミュートリストパネル / N: 弾幕 / S: サブスク限定
      単体キーでも Ctrl/Alt/Shift との組み合わせでも割り当てられる（設定で変更）。
@@ -2160,6 +2324,9 @@
         setSubOnlyModeEnabled(!isSubOnlyModeEnabled());
         safe(() => syncAllExistingChatRows());
       }
+    }, true);
+    document.addEventListener('pointerdown', (e) => {
+      if (_phrasePopup && !_phrasePopup.contains(e.target) && e.target.id !== 'tm-phrase-btn' && !(e.target.closest && e.target.closest('#tm-phrase-btn'))) closePhrasePopup();
     }, true);
   }
 
@@ -2353,12 +2520,11 @@
   ================================================================ */
   const DANMAKU_LANES = 9;
   const DANMAKU_DURATION_MS = 9500;
-  const DANMAKU_MAX_ACTIVE = 36;
   let _danmakuEnabledCache = null;
   let _danmakuLayer = null;
   const _danmakuRecentKeys = new Map(); // 弾幕の重複防止（ユーザー名＋本文 → 出した時刻）
   let _danmakuLaneUsedAt = [];
-  let _danmakuActiveCount = 0;
+  let _danmakuNextSpawnAt = 0; // 表示制限があるとき、次に弾幕を入れてよい時刻
   // ページ表示直後の既存行まとめ処理で弾幕が洪水にならないよう、少し経ってから流し始める
   let _danmakuArmAt = Date.now() + 3000;
 
@@ -2377,7 +2543,17 @@
   function getDanmakuSpeed() { const n = parseInt(lsGet(DANMAKU_SPEED_KEY), 10); return Number.isFinite(n) ? Math.min(20, Math.max(5, n)) : 10; }
   function getDanmakuOpacity() { const n = parseInt(lsGet(DANMAKU_OPACITY_KEY), 10); return Number.isFinite(n) ? Math.min(100, Math.max(10, n)) : 100; }
   function getDanmakuSize() { const n = parseInt(lsGet(DANMAKU_SIZE_KEY), 10); return Number.isFinite(n) ? Math.min(36, Math.max(12, n)) : 21; }
-  function getDanmakuMax() { const n = parseInt(lsGet(DANMAKU_MAX_KEY), 10); return Number.isFinite(n) ? Math.min(60, Math.max(4, n)) : DANMAKU_MAX_ACTIVE; }
+  // 表示制限（0=上限なし）。未保存なら上限なし、保存済みの4〜60はそのまま引き継ぐ。
+  function getDanmakuLimit() {
+    const raw = lsGet(DANMAKU_MAX_KEY);
+    if (raw == null || raw === '') return 0;
+    const n = parseInt(raw, 10);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(60, Math.max(4, Math.round(n / 2) * 2));
+  }
+  // バーは右へ行くほど制限が強い：0=上限なし、1=60個、2=58個、…、29=4個
+  function danmakuLimitToSlider(limit) { return limit ? (62 - limit) / 2 : 0; }
+  function danmakuSliderToLimit(level) { return level ? 62 - level * 2 : 0; }
   function isDanmakuUserColorEnabled() { return isFeatureEnabled(DANMAKU_USER_COLOR_KEY, false); }
 
   function ensureDanmakuLayer() {
@@ -2396,13 +2572,11 @@
     safe(() => { if (window.getComputedStyle(host).position === 'static') host.style.position = 'relative'; });
     host.appendChild(layer);
     _danmakuLayer = layer;
-    _danmakuActiveCount = 0;
     return layer;
   }
 
   function clearDanmakuLayer() {
     if (_danmakuLayer) { safe(() => _danmakuLayer.remove()); _danmakuLayer = null; }
-    _danmakuActiveCount = 0;
   }
 
   // 一番長く空いているレーンを使う
@@ -2446,8 +2620,6 @@
   // 弾幕アイテムをレイヤーに載せて右→左へ流す（isPip は PiP窓のレイヤーかどうか）
   function animateDanmakuItem(el, layer, isPip) {
     layer.appendChild(el);
-    if (isPip) _pipActiveCount++;
-    else _danmakuActiveCount++;
     const hostW = layer.clientWidth || 800;
     const w = el.offsetWidth || 200;
     let finished = false;
@@ -2455,8 +2627,6 @@
       if (finished) return;
       finished = true;
       safe(() => el.remove());
-      if (isPip) _pipActiveCount = Math.max(0, _pipActiveCount - 1);
-      else _danmakuActiveCount = Math.max(0, _danmakuActiveCount - 1);
     };
     const duration = Math.round(DANMAKU_DURATION_MS / (getDanmakuSpeed() / 10)) + Math.random() * 1500;
     if (typeof el.animate === 'function') {
@@ -2479,7 +2649,10 @@
     if (Date.now() < _danmakuArmAt) return;
     const layer = ensureDanmakuLayer();
     if (!layer && !_pipLayer) return;
-    if (_danmakuActiveCount >= getDanmakuMax()) return;
+    const limit = getDanmakuLimit();
+    const spawnNow = Date.now();
+    // 上限で止めるのではなく、入場間隔で均す（間隔中のコメントは待たせず捨てる）
+    if (limit > 0 && spawnNow < _danmakuNextSpawnAt) return;
     const body = row.querySelector(
       '[data-a-target="chat-line-message-body"], .chat-line__message-body, .video-chat__message'
     );
@@ -2497,14 +2670,19 @@
       for (const [k, t] of _danmakuRecentKeys) if (nowMs - t >= 8000) _danmakuRecentKeys.delete(k);
     }
 
+    let spawned = false;
     if (layer) {
       const el = buildDanmakuItem(row, document, pickDanmakuLane(_danmakuLaneUsedAt));
-      if (el) animateDanmakuItem(el, layer, false);
+      if (el) { animateDanmakuItem(el, layer, false); spawned = true; }
     }
     // PiP窓が開いていれば、そちらのレイヤーにも同じコメントを流す
     if (_pipLayer && _pipWindow) {
       const el = buildDanmakuItem(row, _pipWindow.document, pickDanmakuLane(_pipLaneUsedAt));
-      if (el) animateDanmakuItem(el, _pipLayer, true);
+      if (el) { animateDanmakuItem(el, _pipLayer, true); spawned = true; }
+    }
+    if (spawned && limit > 0) {
+      const avgDuration = DANMAKU_DURATION_MS / (getDanmakuSpeed() / 10) + 750;
+      _danmakuNextSpawnAt = spawnNow + avgDuration / limit;
     }
   }
 
@@ -2585,7 +2763,6 @@
   let _pipVideoOrig = null; // { parent, next }
   let _pipLayer = null;
   let _pipLaneUsedAt = [];
-  let _pipActiveCount = 0;
   let _pipWatchTimer = null;
 
   const PIP_DANMAKU_CSS = `
@@ -2811,7 +2988,6 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     _pipMuteBtn = null;
     _pipLayer = null;
     _pipLaneUsedAt = [];
-    _pipActiveCount = 0;
     updatePipButtonLook();
   }
 
@@ -2909,7 +3085,6 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     syncPipVolume();
     _pipLayer = layer;
     _pipLaneUsedAt = [];
-    _pipActiveCount = 0;
     pipWin.addEventListener('pagehide', closeDocPip);
     _startPipVideoWatch();
     updatePipButtonLook();
@@ -3342,6 +3517,19 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
   transition: background .1s ease, color .1s ease;
 }
 #tm-unmute-panel .tm-ng-del:hover { background: rgba(255,80,80,0.16) !important; color: #ff8a8a !important; }
+#tm-unmute-panel .tm-ng-phrase-toggle {
+  flex: 0 0 auto; appearance: none; border: 1px solid rgba(255,255,255,0.14) !important;
+  background: rgba(255,255,255,0.06) !important; color: var(--tm-text) !important;
+  border-radius: 999px; font-size: 11px; line-height: 1; padding: 5px 8px !important;
+  cursor: pointer !important; white-space: nowrap;
+}
+#tm-unmute-panel .tm-ng-phrase-toggle:hover { background: rgba(169,112,255,0.22) !important; }
+#tm-phrase-btn { appearance: none; border: none; background: transparent; color: #adadb8; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; cursor: pointer; flex: 0 0 auto; margin: auto; }
+#tm-phrase-btn:hover { color: #efeff1; background: rgba(255,255,255,0.08); }
+#tm-phrase-popup { position: fixed; z-index: 99999; width: 240px; max-height: 260px; overflow-y: auto; padding: 4px; background: #1f1f23; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: flex; flex-direction: column; }
+#tm-phrase-popup .tm-phrase-item { appearance: none; border: none; background: transparent; color: #efeff1; font-size: 12.5px; text-align: left; padding: 7px 10px; border-radius: 5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tm-phrase-popup .tm-phrase-item:hover { background: rgba(169,112,255,0.22); }
+#tm-phrase-popup .tm-phrase-empty { padding: 8px 10px; font-size: 12px; color: #adadb8; }
 
 
 .tm-danmaku-item {
@@ -5012,8 +5200,10 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   let isComposing      = false;
   let escHandlerRef    = null;
   let actionsMenuOpen  = false;
-  let panelView        = 'list'; // 'list'（ミュートリスト） | 'settings'（設定） | 'ng'（NGワード）
-  let ngFilterText     = '';     // 設定画面でのNGワード絞り込み文字列
+  let panelView        = 'list'; // 'list'（ミュートリスト） | 'settings'（設定） | 'ng'（NGワード / 定型文）
+  let ngFilterText     = '';     // NGワード画面での絞り込み文字列
+  let ngPanelMode      = 'ng';   // NGワード画面の中身（'ng' | 'phrases'）
+  let phraseFilterText = '';     // 定型文画面での絞り込み文字列
 
   const SORT_LABELS = {
     newest: '新着順',
@@ -5349,14 +5539,16 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     // 検索クリア（×）ボタンは、入力中の文字があるときだけ出す
     const clearBtn = panelElem.querySelector('.tm-search-clear');
     if (clearBtn) {
-      const curText = panelView === 'ng' ? ngFilterText : filterText;
+      const curText = panelView === 'ng' ? (ngPanelMode === 'phrases' ? phraseFilterText : ngFilterText) : filterText;
       clearBtn.style.display = curText && curText.length ? 'inline-flex' : 'none';
     }
 
     if (panelView === 'ng') {
-      const total = ngWords.length;
-      const shown = getFilteredNgWords().length;
-      if (ngFilterText.trim() && shown !== total) {
+      const isPhrases = ngPanelMode === 'phrases';
+      const total = isPhrases ? getPhrases().length : ngWords.length;
+      const shown = isPhrases ? getFilteredPhrases().length : getFilteredNgWords().length;
+      const q = isPhrases ? phraseFilterText : ngFilterText;
+      if (q.trim() && shown !== total) {
         badge.textContent = `${shown} / ${total}`;
         badge.style.display = '';
       } else {
@@ -5567,7 +5759,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   //   リスト変更でもシェル自体は変えないので、リストとバッジ/ページナビだけを更新する。
   //   これにより、【見た目・振る舞いは完全に同一で、重い全体再描画が消える】。
   const _panelShellRefs = { root: null, header: null, listWrapper: null, badge: null,
-    centerBox: null, sortBtn: null, searchInput: null, title: null, toggle: null };
+    centerBox: null, sortBtn: null, searchInput: null, title: null, toggle: null, ngPhraseToggle: null };
 
   function _clearShellRefs() {
     for (const k of Object.keys(_panelShellRefs)) _panelShellRefs[k] = null;
@@ -5629,6 +5821,25 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     titleGroup.appendChild(title);
     _panelShellRefs.title = title;
 
+    const ngPhraseToggle = document.createElement('button');
+    ngPhraseToggle.type = 'button';
+    ngPhraseToggle.id = 'tm-ng-phrase-toggle';
+    ngPhraseToggle.className = 'tm-ng-phrase-toggle';
+    ngPhraseToggle.textContent = '定型文';
+    ngPhraseToggle.title = '定型文に切り替える';
+    ngPhraseToggle.setAttribute('aria-label', '定型文に切り替える');
+    ngPhraseToggle.style.display = 'none';
+    ngPhraseToggle.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      ngPanelMode = ngPanelMode === 'phrases' ? 'ng' : 'phrases';
+      syncSearchInputForView();
+      updateSearchBadge();
+      safe(() => renderPage(true));
+      safe(() => _panelShellRefs.searchInput && _panelShellRefs.searchInput.focus());
+    });
+    titleGroup.appendChild(ngPhraseToggle);
+    _panelShellRefs.ngPhraseToggle = ngPhraseToggle;
+
     hdr.appendChild(titleGroup);
 
     const toggle = document.createElement('div');
@@ -5668,10 +5879,10 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
 
     const searchInput = document.createElement('input');
     searchInput.type = 'text';
-    searchInput.placeholder = panelView === 'ng' ? 'NGワードを入力して' : '検索 / 追加';
+    searchInput.placeholder = panelView === 'ng' ? (ngPanelMode === 'phrases' ? '定型文を入力' : 'NGワードを入力') : '検索 / 追加';
     searchInput.className = 'tm-search-input';
-    searchInput.value = panelView === 'ng' ? ngFilterText : filterText;
-    searchInput.title = panelView === 'ng' ? 'NGワードを入力して' : 'ユーザー名・ミュート時のコメントで検索';
+    searchInput.value = panelView === 'ng' ? (ngPanelMode === 'phrases' ? phraseFilterText : ngFilterText) : filterText;
+    searchInput.title = panelView === 'ng' ? (ngPanelMode === 'phrases' ? '定型文を入力' : 'NGワードを入力') : 'ユーザー名・ミュート時のコメントで検索';
 
     const searchBadge = document.createElement('span');
     searchBadge.className = 'tm-search-badge';
@@ -5686,7 +5897,8 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
       ev.stopPropagation();
       searchInput.value = '';
       if (panelView === 'ng') {
-        ngFilterText = '';
+        if (ngPanelMode === 'phrases') phraseFilterText = '';
+        else ngFilterText = '';
       } else {
         filterText = '';
         currentPage = 0;
@@ -5762,7 +5974,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     const SVG_TV_C = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 7.4 5.2 2.7M12 7.4l6.8-4.7" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="4.6" cy="2.3" r="1.2" fill="currentColor"/><circle cx="19.4" cy="2.3" r="1.2" fill="currentColor"/><rect x="2.6" y="7.2" width="18.8" height="12" rx="2.2" fill="currentColor"/><path d="M7.2 21.4h2.9l-.8-2.2H8l-.8 2.2ZM13.9 21.4h2.9l-.8-2.2h-1.3l-.8 2.2Z" fill="currentColor"/></svg>`;
     const settingsCarousel = buildCarousel([
       { view: 'settings', tip: '設定', svg: SVG_SLIDERS_C, onClick: () => switchPanelView('settings') },
-      { view: 'ng',       tip: 'NGワード',     svg: SVG_BAN_C,     onClick: () => switchPanelView('ng') },
+      { view: 'ng',       tip: 'NGワード / 定型文', svg: SVG_BAN_C, onClick: () => switchPanelView('ng') },
       { view: 'danmaku',  tip: '弾幕設定',     svg: SVG_TV_C,      onClick: () => switchPanelView('danmaku') },
     ], (slot) => {
       if (slot.scrollTop > 2) { try { localStorage.setItem(CAROUSEL_HINT_KEY, '1'); } catch (_) {} }
@@ -5807,7 +6019,8 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
       searchInput.addEventListener('compositionend', (ev) => {
         isComposing = false;
         if (panelView === 'ng') {
-          ngFilterText = ev.target.value;
+          if (ngPanelMode === 'phrases') phraseFilterText = ev.target.value;
+          else ngFilterText = ev.target.value;
           updateSearchBadge();
           safe(() => renderPage(true));
           return;
@@ -5820,7 +6033,8 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
 
       searchInput.addEventListener('input', (ev) => {
         if (panelView === 'ng') {
-          ngFilterText = ev.target.value;
+          if (ngPanelMode === 'phrases') phraseFilterText = ev.target.value;
+          else ngFilterText = ev.target.value;
           updateSearchBadge();
           if (!isComposing) scheduleRenderDebounced();
           return;
@@ -5840,8 +6054,17 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
         let raw = searchInput.value.trim();
         if (!raw) return;
 
-        // NGワード画面では検索欄をNGワード追加に転用する
+        // NGワード / 定型文画面では検索欄を追加欄に転用する
         if (panelView === 'ng') {
+          if (ngPanelMode === 'phrases') {
+            addPhrase(raw);
+            searchInput.value = '';
+            phraseFilterText = '';
+            updateSearchBadge();
+            safe(() => renderPage(true));
+            safe(() => searchInput.focus());
+            return;
+          }
           if (!isValidNgWordInput(raw)) {
             searchInput.style.outline = '1px solid rgba(255,80,80,0.9)';
             setTimeout(() => { searchInput.style.outline = ''; }, 400);
@@ -5968,6 +6191,7 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
       safeExec(() => { if (filterText) searchInput.focus(); }, undefined, 'focus search');
     }
 
+    _updatePanelTitleAndToggle();
     updateViewerHeaderBadge();
   }
 
@@ -6015,15 +6239,23 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     return ngWords.filter(w => w.toLowerCase().includes(q));
   }
 
+  function getFilteredPhrases() {
+    const q = phraseFilterText.trim().toLowerCase();
+    const phrases = getPhrases();
+    if (!q) return phrases;
+    return phrases.filter(p => p.toLowerCase().includes(q));
+  }
+
   // 画面切替（リスト / 設定 / NGワード）。同じ画面をもう一度選ぶとリストに戻る。
   //   検索欄は画面ごとに役割と内容を入れ替える（NG画面ではNGワード追加欄になる）。
   function syncSearchInputForView() {
     const input = _panelShellRefs.searchInput;
     if (!input) return;
     if (panelView === 'ng') {
-      input.value = ngFilterText;
-      input.placeholder = 'NGワードを入力して';
-      input.title = 'NGワードを入力して';
+      const isPhrases = ngPanelMode === 'phrases';
+      input.value = isPhrases ? phraseFilterText : ngFilterText;
+      input.placeholder = isPhrases ? '定型文を入力' : 'NGワードを入力';
+      input.title = isPhrases ? '定型文を入力' : 'NGワードを入力';
     } else {
       input.value = filterText;
       input.placeholder = '検索 / 追加';
@@ -6405,11 +6637,11 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
       format: v => `${v}px`,
       onCommit: v => lsSet(DANMAKU_SIZE_KEY, String(v)),
     }));
-    frag.appendChild(buildSliderBlock('同時に流れる数', {
+    frag.appendChild(buildSliderBlock('表示制限', {
       compact: true,
-      min: 4, max: 60, step: 2, value: getDanmakuMax(),
-      format: v => `${v}個`,
-      onCommit: v => lsSet(DANMAKU_MAX_KEY, String(v)),
+      min: 0, max: 29, step: 1, value: danmakuLimitToSlider(getDanmakuLimit()),
+      format: v => v === 0 ? '上限なし' : `${danmakuSliderToLimit(v)}個`,
+      onCommit: v => lsSet(DANMAKU_MAX_KEY, String(danmakuSliderToLimit(v))),
     }));
     frag.appendChild(buildSettingCheckRow('ユーザー色を使う',
       isDanmakuUserColorEnabled,
@@ -6421,17 +6653,20 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     lw.scrollTop = 0;
   }
 
-  // NGワード専用画面（追加は検索欄から、一覧はここで削除）
+  // NGワード / 定型文画面（追加は検索欄から、一覧はここで削除）
   function _renderNgSection() {
     const lw = _panelShellRefs.listWrapper;
     if (!lw) return;
     const frag = document.createDocumentFragment();
+    const isPhrases = ngPanelMode === 'phrases';
 
-    const words = getFilteredNgWords();
+    const words = isPhrases ? getFilteredPhrases() : getFilteredNgWords();
     if (!words.length) {
       const empty = document.createElement('div');
       Object.assign(empty.style, { padding: '10px 4px', color: 'var(--tm-muted-text)', fontSize: '12px' });
-      empty.textContent = ngFilterText.trim() ? '一致するNGワードなし' : 'NGワードはまだありません';
+      empty.textContent = isPhrases
+        ? (phraseFilterText.trim() ? '一致する定型文なし' : '定型文はまだありません')
+        : (ngFilterText.trim() ? '一致するNGワードなし' : 'NGワードはまだありません');
       frag.appendChild(empty);
     } else {
       for (const w of words) {
@@ -6448,10 +6683,14 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
         del.title = '削除';
         del.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          removeNgWord(w);
+          if (isPhrases) {
+            removePhrase(w);
+          } else {
+            removeNgWord(w);
+            safe(() => syncAllExistingChatRows());
+          }
           updateSearchBadge();
           safe(() => renderPage(true));
-          safe(() => syncAllExistingChatRows());
         });
         row.appendChild(span);
         row.appendChild(del);
@@ -6470,8 +6709,16 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
     if (t) t.textContent =
       panelView === 'settings' ? '設定' :
       panelView === 'danmaku' ? '弾幕設定' :
-      panelView === 'ng' ? `NGワード 【 ${ngWords.length} 】` :
+      panelView === 'ng' ? (ngPanelMode === 'phrases' ? `定型文 【 ${getPhrases().length} 】` : `NGワード 【 ${ngWords.length} 】`) :
       `MUTE LIST 【 ${mutedUsers.size} 】`;
+    const nt = _panelShellRefs.ngPhraseToggle;
+    if (nt) {
+      const show = panelView === 'ng';
+      nt.style.display = show ? 'inline-flex' : 'none';
+      nt.textContent = ngPanelMode === 'phrases' ? 'NGワード' : '定型文';
+      nt.title = ngPanelMode === 'phrases' ? 'NGワードに切り替える' : '定型文に切り替える';
+      nt.setAttribute('aria-label', nt.title);
+    }
     const tg = _panelShellRefs.toggle;
     if (tg) {
       tg.classList.toggle('tm-on', muteEnabled);
@@ -8292,8 +8539,10 @@ a[href*="help.twitch.tv/s/article/plus-program"] {
   // 弾幕ボタンがSPA再描画で消えたら戻す
   setInterval(() => { if (!document.getElementById('tm-danmaku-btn')) ensureDanmakuButton(); }, 2500);
   setInterval(() => { ensurePipButton(); }, 2500);
+  setInterval(() => { safe(() => ensurePhraseButton()); safe(() => alignPhraseButton()); }, 2500);
   setTimeout(ensureDanmakuButton, 1500);
   setTimeout(ensurePipButton, 1500);
+  setTimeout(() => safe(() => ensurePhraseButton()), 1500);
 
   // ボーナスサブ / channel-skins バナーを CSSで一括非表示（以前の setInterval ループは不要）
   // → これはもうスタイルシート側の [data-test-selector*="channel-skins"] でカバーされているため、スクリプトレベルでの処理は不要
