@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.18
+// @version      1.19
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2521,10 +2521,11 @@
   const DANMAKU_MAX_LANES = 15;      // レーン数の上限（画面の高さと文字サイズから自動で決める）
   const DANMAKU_LANE_GAP_PX = 24;    // 前のコメントの尻尾と次の先頭の間に空ける隙間
   const DANMAKU_DURATION_MS = 9500;
+  const DANMAKU_MAX_DURATION_MS = 12000; // 滞在上限（速度設定10のとき。長文は速くしてこの時間で出し切る）
   let _danmakuEnabledCache = null;
   let _danmakuLayer = null;
   const _danmakuRecentKeys = new Map(); // 弾幕の重複防止（ユーザー名＋本文 → 出した時刻）
-  let _danmakuLaneState = []; // レーンごとの { freeAt, lastStartAt }
+  let _danmakuLaneState = []; // レーンごとの { freeAt, lastStartAt, width, speedPxPerMs }
   let _danmakuNextSpawnAt = 0; // 表示制限があるとき、次に弾幕を入れてよい時刻
   // ページ表示直後の既存行まとめ処理で弾幕が洪水にならないよう、少し経ってから流し始める
   let _danmakuArmAt = Date.now() + 3000;
@@ -2589,19 +2590,36 @@
     return Math.max(3, Math.min(DANMAKU_MAX_LANES, n));
   }
 
-  // 前のコメントの尻尾＋隙間が入り切ったレーンを優先する。
-  // 全レーンが埋まっていたら、待たせず一番早く空くレーンにそのまま入れる（重なりは最小限）。
-  function pickDanmakuLane(state, laneCount, now) {
-    let clearLane = -1, clearOldest = Infinity;
-    let soonLane = 0, soonFreeAt = Infinity;
+  // 前のコメントに重ならないレーンを優先する。長文は速く流れるため、
+  // 入場時の隙間だけでなく「前の尻尾に追いつく前に前が画面から出るか」まで予測する。
+  // 安全なレーンがなければ、待たせず重なりが最小のレーンにそのまま入れる。
+  function pickDanmakuLane(state, laneCount, now, hostW, newSpeedPxPerMs) {
+    let safeLane = -1, safeOldest = Infinity;
+    let bestLane = 0, bestOverlap = Infinity, bestOldest = Infinity;
     for (let i = 0; i < laneCount; i++) {
       const s = state[i];
-      const freeAt = s ? s.freeAt : 0;
       const lastStartAt = s ? s.lastStartAt : 0;
-      if (freeAt <= now && lastStartAt < clearOldest) { clearOldest = lastStartAt; clearLane = i; }
-      if (freeAt < soonFreeAt) { soonFreeAt = freeAt; soonLane = i; }
+      let overlap = 0;
+      if (s) {
+        // 前のコメントの尻尾の現在位置
+        const tailX = hostW + 16 + s.width - s.speedPxPerMs * (now - s.lastStartAt);
+        if (tailX > -16) {
+          // 新しいコメントの先頭と、前の尻尾＋隙間との距離
+          let clearance = (hostW + 16) - (tailX + DANMAKU_LANE_GAP_PX);
+          if (newSpeedPxPerMs > s.speedPxPerMs) {
+            // 前が画面から出るまでの間に、隙間がどこまで詰まるか
+            const exitInMs = (tailX + 16) / s.speedPxPerMs;
+            clearance -= (newSpeedPxPerMs - s.speedPxPerMs) * exitInMs;
+          }
+          overlap = Math.max(0, -clearance);
+        }
+      }
+      if (overlap <= 0 && lastStartAt < safeOldest) { safeOldest = lastStartAt; safeLane = i; }
+      if (overlap < bestOverlap || (overlap === bestOverlap && lastStartAt < bestOldest)) {
+        bestOverlap = overlap; bestOldest = lastStartAt; bestLane = i;
+      }
     }
-    return clearLane >= 0 ? clearLane : soonLane;
+    return safeLane >= 0 ? safeLane : bestLane;
   }
 
   // 弾幕アイテムを1つ作る（doc は描画先のドキュメント。PiP窓ではPiP側の document を渡す）
@@ -2630,7 +2648,8 @@
   }
 
   // 弾幕アイテムをレイヤーに載せて右→左へ流す。
-  // 速度は全コメント共通のpx/秒に揃える（長いコメントほど速くなる・ランダムで追いつく、をなくす）。
+  // 基本速度は全コメント共通だが、滞在上限を超える長文だけ速くして上限で出し切る
+  // （荒らしの長文が画面に残り続けないように）。
   function spawnDanmakuItem(row, doc, layer, laneState) {
     const el = buildDanmakuItem(row, doc);
     if (!el) return false;
@@ -2639,13 +2658,19 @@
     const hostH = layer.clientHeight || (layer.parentElement && layer.parentElement.clientHeight) || 720;
     const w = el.offsetWidth || 200;
     const now = Date.now();
-    const laneCount = getDanmakuLaneCount(layer);
-    const lane = pickDanmakuLane(laneState, laneCount, now);
-    el.style.top = `${Math.round(lane * (hostH / laneCount)) + 2}px`;
     // 基準速度：幅320px程度のコメントが今までと同じ約10.25秒で流れ切る速さ
-    const speedPxPerMs = ((hostW + 320) / (DANMAKU_DURATION_MS + 750)) * (getDanmakuSpeed() / 10);
-    const duration = (hostW + 32 + w) / speedPxPerMs;
-    laneState[lane] = { freeAt: now + (w + DANMAKU_LANE_GAP_PX) / speedPxPerMs, lastStartAt: now };
+    const speedFactor = getDanmakuSpeed() / 10;
+    const baseSpeedPxPerMs = ((hostW + 320) / (DANMAKU_DURATION_MS + 750)) * speedFactor;
+    const distance = hostW + 32 + w;
+    const duration = Math.min(distance / baseSpeedPxPerMs, DANMAKU_MAX_DURATION_MS / speedFactor);
+    const speedPxPerMs = distance / duration;
+    const laneCount = getDanmakuLaneCount(layer);
+    const lane = pickDanmakuLane(laneState, laneCount, now, hostW, speedPxPerMs);
+    el.style.top = `${Math.round(lane * (hostH / laneCount)) + 2}px`;
+    laneState[lane] = {
+      freeAt: now + (w + DANMAKU_LANE_GAP_PX) / speedPxPerMs,
+      lastStartAt: now, width: w, speedPxPerMs
+    };
     let finished = false;
     const done = () => {
       if (finished) return;
