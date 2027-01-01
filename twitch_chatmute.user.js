@@ -2,7 +2,7 @@
 // @name         Twitch Chat mute +
 // @author       imouto
 // @namespace    https://greasyfork.org/users/imouto
-// @version      1.17
+// @version      1.18
 // @description ワンクリックでユーザーをその場で即座にミュートします。ミュート時はコメントも一緒に消します。おまけ機能アリ（ NGワード / ニコニコ弾幕 / ボーナス自動回収 など ）
 // @match        https://www.twitch.tv/*
 // @match        https://dokorisu.2saku.tech/*
@@ -2518,12 +2518,13 @@
      - スタンプ（エモート画像）もコメント本文のノードを複製して一緒に流す
      - 速度/透明度/大きさ/量/ユーザー色はパネルの「弾幕設定」画面で調整できる
   ================================================================ */
-  const DANMAKU_LANES = 9;
+  const DANMAKU_MAX_LANES = 15;      // レーン数の上限（画面の高さと文字サイズから自動で決める）
+  const DANMAKU_LANE_GAP_PX = 24;    // 前のコメントの尻尾と次の先頭の間に空ける隙間
   const DANMAKU_DURATION_MS = 9500;
   let _danmakuEnabledCache = null;
   let _danmakuLayer = null;
   const _danmakuRecentKeys = new Map(); // 弾幕の重複防止（ユーザー名＋本文 → 出した時刻）
-  let _danmakuLaneUsedAt = [];
+  let _danmakuLaneState = []; // レーンごとの { freeAt, lastStartAt }
   let _danmakuNextSpawnAt = 0; // 表示制限があるとき、次に弾幕を入れてよい時刻
   // ページ表示直後の既存行まとめ処理で弾幕が洪水にならないよう、少し経ってから流し始める
   let _danmakuArmAt = Date.now() + 3000;
@@ -2572,27 +2573,39 @@
     safe(() => { if (window.getComputedStyle(host).position === 'static') host.style.position = 'relative'; });
     host.appendChild(layer);
     _danmakuLayer = layer;
+    _danmakuLaneState = [];
     return layer;
   }
 
   function clearDanmakuLayer() {
     if (_danmakuLayer) { safe(() => _danmakuLayer.remove()); _danmakuLayer = null; }
+    _danmakuLaneState = [];
   }
 
-  // 一番長く空いているレーンを使う
-  function pickDanmakuLane(usedAt) {
-    const now = performance.now();
-    let lane = 0, oldest = Infinity;
-    for (let i = 0; i < DANMAKU_LANES; i++) {
-      const t = usedAt[i] || 0;
-      if (t < oldest) { oldest = t; lane = i; }
+  // レーン数は画面の高さと文字サイズから決める（720p・21pxで15本、PiPの小窓では少なくなる）
+  function getDanmakuLaneCount(layer) {
+    const h = layer.clientHeight || (layer.parentElement && layer.parentElement.clientHeight) || 720;
+    const n = Math.floor(h / (getDanmakuSize() * 2.2));
+    return Math.max(3, Math.min(DANMAKU_MAX_LANES, n));
+  }
+
+  // 前のコメントの尻尾＋隙間が入り切ったレーンを優先する。
+  // 全レーンが埋まっていたら、待たせず一番早く空くレーンにそのまま入れる（重なりは最小限）。
+  function pickDanmakuLane(state, laneCount, now) {
+    let clearLane = -1, clearOldest = Infinity;
+    let soonLane = 0, soonFreeAt = Infinity;
+    for (let i = 0; i < laneCount; i++) {
+      const s = state[i];
+      const freeAt = s ? s.freeAt : 0;
+      const lastStartAt = s ? s.lastStartAt : 0;
+      if (freeAt <= now && lastStartAt < clearOldest) { clearOldest = lastStartAt; clearLane = i; }
+      if (freeAt < soonFreeAt) { soonFreeAt = freeAt; soonLane = i; }
     }
-    usedAt[lane] = now;
-    return lane;
+    return clearLane >= 0 ? clearLane : soonLane;
   }
 
   // 弾幕アイテムを1つ作る（doc は描画先のドキュメント。PiP窓ではPiP側の document を渡す）
-  function buildDanmakuItem(row, doc, lane) {
+  function buildDanmakuItem(row, doc) {
     const body = row.querySelector(
       '[data-a-target="chat-line-message-body"], .chat-line__message-body, .video-chat__message'
     );
@@ -2613,22 +2626,32 @@
       if (clone.nodeType === Node.ELEMENT_NODE) clone.removeAttribute('id');
       el.appendChild(clone);
     }
-    el.style.top = `calc(${(lane * 100 / DANMAKU_LANES).toFixed(2)}% + 2px)`;
     return el;
   }
 
-  // 弾幕アイテムをレイヤーに載せて右→左へ流す（isPip は PiP窓のレイヤーかどうか）
-  function animateDanmakuItem(el, layer, isPip) {
+  // 弾幕アイテムをレイヤーに載せて右→左へ流す。
+  // 速度は全コメント共通のpx/秒に揃える（長いコメントほど速くなる・ランダムで追いつく、をなくす）。
+  function spawnDanmakuItem(row, doc, layer, laneState) {
+    const el = buildDanmakuItem(row, doc);
+    if (!el) return false;
     layer.appendChild(el);
     const hostW = layer.clientWidth || 800;
+    const hostH = layer.clientHeight || (layer.parentElement && layer.parentElement.clientHeight) || 720;
     const w = el.offsetWidth || 200;
+    const now = Date.now();
+    const laneCount = getDanmakuLaneCount(layer);
+    const lane = pickDanmakuLane(laneState, laneCount, now);
+    el.style.top = `${Math.round(lane * (hostH / laneCount)) + 2}px`;
+    // 基準速度：幅320px程度のコメントが今までと同じ約10.25秒で流れ切る速さ
+    const speedPxPerMs = ((hostW + 320) / (DANMAKU_DURATION_MS + 750)) * (getDanmakuSpeed() / 10);
+    const duration = (hostW + 32 + w) / speedPxPerMs;
+    laneState[lane] = { freeAt: now + (w + DANMAKU_LANE_GAP_PX) / speedPxPerMs, lastStartAt: now };
     let finished = false;
     const done = () => {
       if (finished) return;
       finished = true;
       safe(() => el.remove());
     };
-    const duration = Math.round(DANMAKU_DURATION_MS / (getDanmakuSpeed() / 10)) + Math.random() * 1500;
     if (typeof el.animate === 'function') {
       const anim = el.animate(
         [{ transform: `translateX(${hostW + 16}px)` }, { transform: `translateX(${-w - 16}px)` }],
@@ -2640,6 +2663,7 @@
       el.style.transform = `translateX(${hostW + 16}px)`;
       setTimeout(done, duration + 1500);
     }
+    return true;
   }
 
   function spawnDanmaku(row) {
@@ -2672,13 +2696,11 @@
 
     let spawned = false;
     if (layer) {
-      const el = buildDanmakuItem(row, document, pickDanmakuLane(_danmakuLaneUsedAt));
-      if (el) { animateDanmakuItem(el, layer, false); spawned = true; }
+      if (spawnDanmakuItem(row, document, layer, _danmakuLaneState)) spawned = true;
     }
     // PiP窓が開いていれば、そちらのレイヤーにも同じコメントを流す
     if (_pipLayer && _pipWindow) {
-      const el = buildDanmakuItem(row, _pipWindow.document, pickDanmakuLane(_pipLaneUsedAt));
-      if (el) { animateDanmakuItem(el, _pipLayer, true); spawned = true; }
+      if (spawnDanmakuItem(row, _pipWindow.document, _pipLayer, _pipLaneState)) spawned = true;
     }
     if (spawned && limit > 0) {
       const avgDuration = DANMAKU_DURATION_MS / (getDanmakuSpeed() / 10) + 750;
@@ -2762,7 +2784,7 @@
   let _pipVideo = null;
   let _pipVideoOrig = null; // { parent, next }
   let _pipLayer = null;
-  let _pipLaneUsedAt = [];
+  let _pipLaneState = [];
   let _pipWatchTimer = null;
 
   const PIP_DANMAKU_CSS = `
@@ -2987,7 +3009,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     _pipVolumeSlider = null;
     _pipMuteBtn = null;
     _pipLayer = null;
-    _pipLaneUsedAt = [];
+    _pipLaneState = [];
     updatePipButtonLook();
   }
 
@@ -3084,7 +3106,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hi
     _bindPipVideo(video);
     syncPipVolume();
     _pipLayer = layer;
-    _pipLaneUsedAt = [];
+    _pipLaneState = [];
     pipWin.addEventListener('pagehide', closeDocPip);
     _startPipVideoWatch();
     updatePipButtonLook();
